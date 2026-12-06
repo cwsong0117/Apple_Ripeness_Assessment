@@ -37,6 +37,7 @@ MAX_TRACK_DISTANCE = 180               # px: tolerate normal movement between in
 MAX_MISSED_CYCLES = 3                  # detection cycles an apple can vanish before its track is dropped
 DETECTION_MAX_DIMENSION = 576          # run watershed on a small, aspect-preserving copy
 MAX_APPLES_PER_CYCLE = 4               # cap classification work per cycle so worst-case latency stays bounded
+BORDER_COLOUR_SHARE = 0.01             # a colour this common along the frame edge is treated as background
 # Preferred capture mode. These are *ideal* rather than exact so a phone camera
 # — which reports portrait dimensions and often cannot deliver an exact frame
 # rate — can still negotiate its own closest mode instead of failing outright.
@@ -144,6 +145,38 @@ def _limit_frame_size(img: np.ndarray) -> np.ndarray:
     return np.ascontiguousarray(resized)
 
 
+def _border_colours(image: np.ndarray) -> np.ndarray:
+    """Mark pixels whose colour is common along the frame edge.
+
+    A wall, table, arm or body that reaches the frame edge is background, even
+    when its colour is apple-like.
+    """
+    hsv = cv2.cvtColor(image, cv2.COLOR_BGR2HSV).astype(np.int32)
+    # 30 hue x 16 saturation x 16 brightness colour bins.
+    index = (hsv[..., 0] // 6) * 256 + (hsv[..., 1] // 16) * 16 + hsv[..., 2] // 16
+    band = max(4, int(0.04 * min(index.shape)))
+    border = np.ones(index.shape, dtype=bool)
+    border[band:-band, band:-band] = False
+    counts = np.bincount(index[border], minlength=30 * 256).reshape(30, 16, 16)
+    common = np.pad(counts >= BORDER_COLOUR_SHARE * border.sum(), ((0, 0), (1, 1), (1, 1)))
+    # Neighbouring saturation/brightness bins count too, so shading across a
+    # wall or table is still recognised as background.
+    common = (
+        common[:, 1:-1, 1:-1] | common[:, :-2, 1:-1] | common[:, 2:, 1:-1]
+        | common[:, 1:-1, :-2] | common[:, 1:-1, 2:]
+    )
+    return common.reshape(-1)[index]
+
+
+def _overlap(a: tuple[int, int, int, int], b: tuple[int, int, int, int]) -> float:
+    """Intersection of two boxes as a fraction of the smaller one."""
+    ax, ay, aw, ah = a
+    bx, by, bw, bh = b
+    width = max(0, min(ax + aw, bx + bw) - max(ax, bx))
+    height = max(0, min(ay + ah, by + bh) - max(ay, by))
+    return width * height / min(aw * ah, bw * bh)
+
+
 class ApplePredictionProcessor:
     """streamlit-webrtc video processor: detects, classifies and stabilizes every apple in frame.
 
@@ -190,52 +223,68 @@ class ApplePredictionProcessor:
 
         try:
             smoothed = cv2.medianBlur(detection_frame, 5)
-            candidate_mask = create_apple_candidate_mask(smoothed)
+            colour_mask = create_apple_candidate_mask(smoothed)
         except (ValueError, cv2.error):
             return []
 
+        # A hand, table or wall in an apple-like colour merges with the apple
+        # into one blob that fails the shape test. A second mask drops colours
+        # common along the frame edge. The first mask is still searched, for an
+        # apple close enough to the camera to touch the edge itself.
+        foreground_mask = colour_mask.copy()
+        foreground_mask[_border_colours(smoothed)] = 0
+
         kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
-        candidate_mask = cv2.morphologyEx(
-            candidate_mask, cv2.MORPH_CLOSE, kernel, iterations=2
-        )
-        # Cut off sticks, stalks and leaves joined to an apple so the box (and
-        # the crop that gets classified) covers the apple alone.
         image_area = detection_frame.shape[0] * detection_frame.shape[1]
-        candidate_mask = trim_thin_attachments(
-            candidate_mask, MIN_COMPONENT_FRACTION * image_area
-        )
-        contours, _ = cv2.findContours(
-            candidate_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE
-        )
+        candidates: list[tuple[float, float, tuple[int, int, int, int]]] = []
+        for candidate_mask in (colour_mask, foreground_mask):
+            candidate_mask = cv2.morphologyEx(
+                candidate_mask, cv2.MORPH_CLOSE, kernel, iterations=2
+            )
+            # Cut off sticks, stalks and leaves joined to an apple so the box
+            # (and the crop that gets classified) covers the apple alone.
+            candidate_mask = trim_thin_attachments(
+                candidate_mask, MIN_COMPONENT_FRACTION * image_area
+            )
+            contours, _ = cv2.findContours(
+                candidate_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE
+            )
 
-        candidates: list[tuple[float, tuple[int, int, int, int]]] = []
-        for contour in contours:
-            area = cv2.contourArea(contour)
-            if not (0.007 * image_area <= area <= 0.75 * image_area):
-                continue
+            for contour in contours:
+                area = cv2.contourArea(contour)
+                if not (0.007 * image_area <= area <= 0.75 * image_area):
+                    continue
 
-            x, y, w, h = cv2.boundingRect(contour)
+                # Apples remain compact and approximately round even when their
+                # colour mask has small gaps. The shared test (which includes a
+                # rotation-invariant elongation limit) rejects hands, leaves,
+                # furniture and narrow background regions. Live video keeps
+                # slightly stricter solidity/extent limits than still images.
+                metrics = compute_shape_metrics(contour)
+                if is_apple_shape(
+                    metrics,
+                    min_solidity=0.72,
+                    min_circularity=0.25,
+                    min_extent=0.48,
+                ):
+                    candidates.append(
+                        (metrics["circularity"], area, cv2.boundingRect(contour))
+                    )
 
-            # Apples remain compact and approximately round even when their
-            # colour mask has small gaps. The shared test (which includes a
-            # rotation-invariant elongation limit) rejects hands, leaves,
-            # furniture and narrow background regions. Live video keeps
-            # slightly stricter solidity/extent limits than still images.
-            if is_apple_shape(
-                compute_shape_metrics(contour),
-                min_solidity=0.72,
-                min_circularity=0.25,
-                min_extent=0.48,
-            ):
-                candidates.append((area, (x, y, w, h)))
+        # Both masks usually find the same apple. Keep the roundest box for each
+        # object: an apple alone is rounder than apple+palm or apple+leaves.
+        candidates.sort(key=lambda item: item[0], reverse=True)
+        kept: list[tuple[float, tuple[int, int, int, int]]] = []
+        for _, area, box in candidates:
+            if all(_overlap(box, other) < 0.6 for _, other in kept):
+                kept.append((area, box))
 
-        if not candidates:
+        if not kept:
             return []
 
         # Ignore small coloured fragments relative to the principal apples.
-        candidates.sort(key=lambda item: item[0], reverse=True)
-        largest_area = candidates[0][0]
-        boxes = [box for area, box in candidates if area >= 0.18 * largest_area]
+        largest_area = max(area for area, _ in kept)
+        boxes = [box for area, box in kept if area >= 0.18 * largest_area]
 
         if scale < 1.0:
             inv_scale = 1.0 / scale
