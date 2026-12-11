@@ -1,0 +1,656 @@
+[
+ {
+  "photo": "Apple Ripeness Levels Image Dataset/100%/citra1.jpeg",
+  "message": "Apple detected! Found 1 apple(s)",
+  "boxes": [
+   [
+    35,
+    29,
+    160,
+    149
+   ]
+  ],
+  "predictions": [
+   [
+    "100%",
+    0.96984,
+    true
+   ]
+  ],
+  "live_boxes": [
+   [
+    0,
+    0,
+    2627,
+    2636
+   ]
+  ]
+ },
+ {
+  "photo": "Apple Ripeness Levels Image Dataset/100%/citra10.jpg",
+  "message": "Apple detected! Found 1 apple(s)",
+  "boxes": [
+   [
+    15,
+    1,
+    203,
+    222
+   ]
+  ],
+  "predictions": [
+   [
+    "100%",
+    0.946834,
+    true
+   ]
+  ],
+  "live_boxes": [
+   [
+    0,
+    0,
+    161,
+    124
+   ]
+  ]
+ },
+ {
+  "photo": "Apple Ripeness Levels Image Dataset/100%/citra100.jpg",
+  "message": "Apple detected! Found 1 apple(s)",
+  "boxes": [
+   [
+    28,
+    7,
+    173,
+    210
+   ]
+  ],
+  "predictions": [
+   [
+    "100%",
+    0.974074,
+    true
+   ]
+  ],
+  "live_boxes": [
+   [
+    12,
+    0,
+    413,
+    500
+   ]
+  ]
+ },
+ {
+  "photo": "Apple Ripeness Levels Image Dataset/100%/citra11.jpg",
+  "message": "Apple detected! Found 1 apple(s)",
+  "boxes": [
+   [
+    6,
+    16,
+    189,
+    191
+   ]
+  ],
+  "predictions": [
+   [
+    "100%",
+    0.997287,
+    true
+   ]
+  ],
+  "live_boxes": [
+   [
+    0,
+    3,
+    612,
+    676
+   ]
+  ]
+ },
+ {
+  "photo": "Apple Ripeness Levels Image Dataset/20%/citra1.jpg",
+  "message": "Apple detected! Found 1 apple(s)",
+  "boxes": [
+   [
+    35,
+    26,
+    188,
+    179
+   ]
+  ],
+  "predictions": [
+   [
+    "20%",
+    0.94059,
+    true
+   ]
+  ],
+  "live_boxes": [
+   [
+    19,
+    9,
+    161,
+    170
+   ]
+  ]
+ },
+ {
+  "photo": "Apple Ripeness Levels Image Dataset/20%/citra10.jpg",
+  "message": "Apple detected! Found 1 apple(s)",
+  "boxes": [
+   [
+    16,
+    1,
+    201,
+    201
+   ]
+  ],
+  "predictions": [
+   [
+    "20%",
+    0.973869,
+    true
+   ]
+  ],
+  "live_boxes": [
+   [
+    0,
+    0,
+    151,
+    142
+   ]
+  ]
+ },
+ {
+  "photo": "Apple Ripeness Levels Image Dataset/20%/citra100.jpg",
+  "message": "Apple detected! Found 1 apple(s)",
+  "boxes": [
+   [
+    22,
+    9,
+    187,
+    187
+   ]
+  ],
+  "predictions": [
+   [
+    "20%",
+    0.933771,
+    true
+   ]
+  ],
+  "live_boxes": [
+   [
+    4,
+    0,
+    139,
+    135
+   ]
+  ]
+ },
+ {
+  "photo": "Apple Ripeness Levels Image Dataset/20%/citra11.jpg",
+  "message": "Apple detected! Found 1 apple(s)",
+  "boxes": [
+   [
+    22,
+    14,
+    201,
+    203
+   ]
+  ],
+  "predictions": [
+   [
+    "20%",
+    0.979399,
+    true
+   ]
+  ],
+  "live_boxes": [
+   [
+    6,
+    0,
+    145,
+    151
+   ]
+  ]
+ },
+ {
+  "photo": "Apple Ripeness Levels Image Dataset/40%/citra1.jpg",
+  "message": "Apple detected! Found 1 apple(s)",
+  "boxes": [
+   [
+    12,
+    6,
+    201,
+    213
+   ]
+  ],
+  "predictions": [
+   [
+    "40%",
+    0.959853,
+    true
+   ]
+  ],
+  "live_boxes": [
+   [
+    0,
+    0,
+    238,
+    238
+   ]
+  ]
+ },
+ {
+  "photo": "Apple Ripeness Levels Image Dataset/40%/citra10.jpg",
+  "message": "Apple detected! Found 1 apple(s)",
+  "boxes": [
+   [
+    10,
+    14,
+    199,
+    198
+   ]
+  ],
+  "predictions": [
+   [
+    "40%",
+    0.96494,
+    true
+   ]
+  ],
+  "live_boxes": [
+   [
+    0,
+    0,
+    214,
+    214
+   ]
+  ]
+ },
+ {
+  "photo": "Apple Ripeness Levels Image Dataset/40%/citra100.jpg",
+  "message": "Apple detected! Found 1 apple(s)",
+  "boxes": [
+   [
+    11,
+    11,
+    202,
+    205
+   ]
+  ],
+  "predictions": [
+   [
+    "40%",
+    0.957728,
+    true
+   ]
+  ],
+  "live_boxes": [
+   [
+    0,
+    0,
+    117,
+    117
+   ]
+  ]
+ },
+ {
+  "photo": "Apple Ripeness Levels Image Dataset/40%/citra11.jpg",
+  "message": "Apple detected! Found 1 apple(s)",
+  "boxes": [
+   [
+    12,
+    10,
+    198,
+    199
+   ]
+  ],
+  "predictions": [
+   [
+    "40%",
+    0.957709,
+    true
+   ]
+  ],
+  "live_boxes": [
+   [
+    0,
+    0,
+    214,
+    214
+   ]
+  ]
+ },
+ {
+  "photo": "Apple Ripeness Levels Image Dataset/60%/citra1.jpg",
+  "message": "Apple detected! Found 1 apple(s)",
+  "boxes": [
+   [
+    11,
+    18,
+    200,
+    194
+   ]
+  ],
+  "predictions": [
+   [
+    "60%",
+    0.962194,
+    true
+   ]
+  ],
+  "live_boxes": [
+   [
+    0,
+    0,
+    160,
+    160
+   ]
+  ]
+ },
+ {
+  "photo": "Apple Ripeness Levels Image Dataset/60%/citra10.jpg",
+  "message": "Apple detected! Found 1 apple(s)",
+  "boxes": [
+   [
+    6,
+    18,
+    213,
+    184
+   ]
+  ],
+  "predictions": [
+   [
+    "60%",
+    0.952771,
+    true
+   ]
+  ],
+  "live_boxes": [
+   [
+    0,
+    3,
+    330,
+    322
+   ]
+  ]
+ },
+ {
+  "photo": "Apple Ripeness Levels Image Dataset/60%/citra100.jpg",
+  "message": "Apple detected! Found 1 apple(s)",
+  "boxes": [
+   [
+    36,
+    24,
+    160,
+    107
+   ]
+  ],
+  "predictions": [
+   [
+    "60%",
+    0.963847,
+    true
+   ]
+  ],
+  "live_boxes": [
+   [
+    0,
+    0,
+    182,
+    174
+   ]
+  ]
+ },
+ {
+  "photo": "Apple Ripeness Levels Image Dataset/60%/citra11.jpg",
+  "message": "Apple detected! Found 1 apple(s)",
+  "boxes": [
+   [
+    22,
+    5,
+    184,
+    214
+   ]
+  ],
+  "predictions": [
+   [
+    "60%",
+    0.954006,
+    true
+   ]
+  ],
+  "live_boxes": [
+   [
+    6,
+    0,
+    321,
+    330
+   ]
+  ]
+ },
+ {
+  "photo": "Apple Ripeness Levels Image Dataset/80%/citra1.jpg",
+  "message": "Apple detected! Found 1 apple(s)",
+  "boxes": [
+   [
+    15,
+    11,
+    199,
+    202
+   ]
+  ],
+  "predictions": [
+   [
+    "80%",
+    0.928057,
+    true
+   ]
+  ],
+  "live_boxes": [
+   [
+    0,
+    0,
+    111,
+    111
+   ]
+  ]
+ },
+ {
+  "photo": "Apple Ripeness Levels Image Dataset/80%/citra10.jpg",
+  "message": "Apple detected! Found 1 apple(s)",
+  "boxes": [
+   [
+    6,
+    21,
+    208,
+    202
+   ]
+  ],
+  "predictions": [
+   [
+    "80%",
+    0.95875,
+    true
+   ]
+  ],
+  "live_boxes": [
+   [
+    116,
+    157,
+    371,
+    285
+   ]
+  ]
+ },
+ {
+  "photo": "Apple Ripeness Levels Image Dataset/80%/citra100.jpg",
+  "message": "Apple detected! Found 1 apple(s)",
+  "boxes": [
+   [
+    44,
+    14,
+    179,
+    164
+   ]
+  ],
+  "predictions": [
+   [
+    "80%",
+    0.952803,
+    true
+   ]
+  ],
+  "live_boxes": [
+   [
+    0,
+    10,
+    283,
+    273
+   ]
+  ]
+ },
+ {
+  "photo": "Apple Ripeness Levels Image Dataset/80%/citra11.jpg",
+  "message": "Apple detected! Found 1 apple(s)",
+  "boxes": [
+   [
+    1,
+    6,
+    202,
+    207
+   ]
+  ],
+  "predictions": [
+   [
+    "80%",
+    0.956919,
+    true
+   ]
+  ],
+  "live_boxes": [
+   [
+    319,
+    145,
+    137,
+    208
+   ],
+   [
+    27,
+    88,
+    267,
+    399
+   ]
+  ]
+ },
+ {
+  "photo": "Apple Ripeness Levels Image Dataset/Overripe/apple_overripe_001.jpeg",
+  "message": "Apple detected! Found 1 apple(s)",
+  "boxes": [
+   [
+    48,
+    17,
+    135,
+    174
+   ]
+  ],
+  "predictions": [
+   [
+    "Overripe",
+    0.987298,
+    true
+   ]
+  ],
+  "live_boxes": [
+   [
+    43,
+    6,
+    222,
+    270
+   ]
+  ]
+ },
+ {
+  "photo": "Apple Ripeness Levels Image Dataset/Overripe/apple_overripe_002.jpeg",
+  "message": "Apple detected! Found 1 apple(s)",
+  "boxes": [
+   [
+    27,
+    36,
+    168,
+    173
+   ]
+  ],
+  "predictions": [
+   [
+    "Overripe",
+    0.998703,
+    true
+   ]
+  ],
+  "live_boxes": [
+   [
+    16,
+    28,
+    265,
+    259
+   ]
+  ]
+ },
+ {
+  "photo": "Apple Ripeness Levels Image Dataset/Overripe/apple_overripe_003.jpeg",
+  "message": "Apple detected! Found 1 apple(s)",
+  "boxes": [
+   [
+    51,
+    28,
+    111,
+    146
+   ]
+  ],
+  "predictions": [
+   [
+    "Overripe",
+    0.998772,
+    true
+   ]
+  ],
+  "live_boxes": [
+   [
+    52,
+    18,
+    166,
+    227
+   ]
+  ]
+ },
+ {
+  "photo": "Apple Ripeness Levels Image Dataset/Overripe/apple_overripe_004.jpeg",
+  "message": "Apple detected! Found 1 apple(s)",
+  "boxes": [
+   [
+    45,
+    53,
+    163,
+    140
+   ]
+  ],
+  "predictions": [
+   [
+    "Overripe",
+    0.987856,
+    true
+   ]
+  ],
+  "live_boxes": [
+   [
+    89,
+    56,
+    205,
+    201
+   ]
+  ]
+ }
+]

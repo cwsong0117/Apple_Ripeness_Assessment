@@ -54,6 +54,9 @@ def compute_shape_metrics(contour: np.ndarray) -> dict:
         "solidity": area / hull_area if hull_area > 0 else 0.0,
         "circularity": (4.0 * np.pi * area) / (perimeter * perimeter) if perimeter > 0 else 0.0,
         "extent": area / float(w * h) if w > 0 and h > 0 else 0.0,
+        # Extent measured on the rotated box, so it does not drop when the
+        # object lies diagonally.
+        "fill": area / (rect_w * rect_h) if rect_w > 0 and rect_h > 0 else 0.0,
     }
 
 
@@ -71,6 +74,32 @@ def is_apple_shape(
         and metrics["solidity"] >= min_solidity
         and metrics["circularity"] >= min_circularity
         and min_extent <= metrics["extent"] <= MAX_EXTENT
+    )
+
+
+# Bananas are long, so the apple test's elongation limit (its leaf filter)
+# rejects every one of them. A banana can lie at any angle, so there is no
+# aspect limit, and "fill" (rotated box) replaces the axis-aligned extent.
+#
+# Calibrated on all 1,960 BananaID photos (one blob each): elongation
+# 1.86-7.25 (median 3.17), solidity min 0.68, circularity min 0.35, fill min
+# 0.52 (strongly curved bananas seen from the side). Each limit sits just
+# below the measured range, as the apple ones do. Apples stay under ~1.7
+# elongation, so the 1.8 floor keeps them out of banana mode.
+BANANA_MIN_ELONGATION = 1.8
+BANANA_MAX_ELONGATION = 7.5
+BANANA_MIN_SOLIDITY = 0.65
+BANANA_MIN_CIRCULARITY = 0.28
+BANANA_MIN_FILL = 0.50
+
+
+def is_banana_shape(metrics: dict) -> bool:
+    """Return True when a blob is long and smooth enough to be a banana, at any angle."""
+    return (
+        BANANA_MIN_ELONGATION <= metrics["elongation"] <= BANANA_MAX_ELONGATION
+        and metrics["solidity"] >= BANANA_MIN_SOLIDITY
+        and metrics["circularity"] >= BANANA_MIN_CIRCULARITY
+        and metrics["fill"] >= BANANA_MIN_FILL
     )
 
 
@@ -172,7 +201,13 @@ def _watershed_seeds(mask: np.ndarray) -> np.ndarray:
 # 1. ADVANCED OBJECT DETECTION
 # (Integrated with Friend's Config Heuristics)
 # ==========================================
-def detect_objects(segmented_img: np.ndarray):
+def detect_objects(segmented_img: np.ndarray, profile=None):
+    if profile is None:
+        # Imported here because module.fruits imports this module.
+        from module.fruits import APPLE
+
+        profile = APPLE
+
     if segmented_img is None or segmented_img.size == 0:
         raise ValueError("Input image is empty.")
     
@@ -188,42 +223,27 @@ def detect_objects(segmented_img: np.ndarray):
         _candidate_mask(image), MIN_COMPONENT_FRACTION * image_area
     )
 
-    # 2. Internal Watershed Separation
-    sure_bg = cv.dilate(candidate_mask, kernel, iterations=3)
-
+    # 2. One outline per object. Touching apples are split with a watershed;
+    # it would cut a curved banana in two, so banana blobs are used whole.
     valid_contours = []
 
     if candidate_mask.any():
-        sure_fg = _watershed_seeds(candidate_mask)
-        unknown = cv.subtract(sure_bg, sure_fg)
+        if profile.split_touching:
+            outlines = _watershed_outlines(image, candidate_mask, kernel)
+        else:
+            outlines, _ = cv.findContours(candidate_mask, cv.RETR_EXTERNAL, cv.CHAIN_APPROX_SIMPLE)
 
-        _, markers = cv.connectedComponents(sure_fg)
-        markers = markers + 1
-        markers[unknown == 255] = 0
+        for c in outlines:
+            # Smooth the contour slightly to get rid of minor hand/leaf jaggedness
+            epsilon = 0.005 * cv.arcLength(c, True)
+            c = cv.approxPolyDP(c, epsilon, True)
 
-        watershed_image = image.copy()
-        markers = cv.watershed(watershed_image, markers)
-        
-        for label in np.unique(markers):
-            if label <= 1: 
+            area = cv.contourArea(c)
+            if not (MIN_AREA_FRACTION * image_area <= area <= MAX_AREA_FRACTION * image_area):
                 continue
-            
-            label_mask = np.uint8(markers == label) * 255
-            contours, _ = cv.findContours(label_mask, cv.RETR_EXTERNAL, cv.CHAIN_APPROX_SIMPLE)
-            
-            if contours:
-                c = max(contours, key=cv.contourArea)
-                
-                # Smooth the contour slightly to get rid of minor hand/leaf jaggedness
-                epsilon = 0.005 * cv.arcLength(c, True)
-                c = cv.approxPolyDP(c, epsilon, True)
-                
-                area = cv.contourArea(c)
-                if not (MIN_AREA_FRACTION * image_area <= area <= MAX_AREA_FRACTION * image_area):
-                    continue
-                    
-                if is_apple_shape(compute_shape_metrics(c)):
-                    valid_contours.append(c)
+
+            if profile.is_shape(compute_shape_metrics(c)):
+                valid_contours.append(c)
 
     # --- NEW: relative-size filtering ---
     # Drop candidates that are much smaller than the largest candidate found.
@@ -237,8 +257,8 @@ def detect_objects(segmented_img: np.ndarray):
     # ❌ REMOVED THE MERGING LOOP THAT WAS EATING THE IMAGE ❌
 
     if not valid_contours:
-        annotated_image = annotate_apples(image, [])
-        return [], annotated_image, candidate_mask, "No apple found in the image"
+        annotated_image = annotate_apples(image, [], profile.name)
+        return [], annotated_image, candidate_mask, f"No {profile.name.lower()} found in the image"
 
     detected_apples = []
 
@@ -259,27 +279,49 @@ def detect_objects(segmented_img: np.ndarray):
             "individual_img": image.copy() 
         })
 
-    annotated_image = annotate_apples(image, detected_apples)
+    annotated_image = annotate_apples(image, detected_apples, profile.name)
 
     total_apples = len(valid_contours)
-    status_message = f"Apple detected! Found {total_apples} apple(s)"
+    status_message = f"{profile.name} detected! Found {total_apples} {profile.name.lower()}(s)"
 
     return detected_apples, annotated_image, candidate_mask, status_message
 
 
-def annotate_apples(image: np.ndarray, apples: list[dict]) -> np.ndarray:
-    """Draw contour, box and "Apple N" label for each detection on a copy of ``image``."""
+def _watershed_outlines(image: np.ndarray, candidate_mask: np.ndarray, kernel: np.ndarray) -> list:
+    """Split touching blobs with a watershed and return the largest outline of each region."""
+    sure_bg = cv.dilate(candidate_mask, kernel, iterations=3)
+    sure_fg = _watershed_seeds(candidate_mask)
+    unknown = cv.subtract(sure_bg, sure_fg)
+
+    _, markers = cv.connectedComponents(sure_fg)
+    markers = markers + 1
+    markers[unknown == 255] = 0
+    markers = cv.watershed(image.copy(), markers)
+
+    outlines = []
+    for label in np.unique(markers):
+        if label <= 1:
+            continue
+        label_mask = np.uint8(markers == label) * 255
+        contours, _ = cv.findContours(label_mask, cv.RETR_EXTERNAL, cv.CHAIN_APPROX_SIMPLE)
+        if contours:
+            outlines.append(max(contours, key=cv.contourArea))
+    return outlines
+
+
+def annotate_apples(image: np.ndarray, apples: list[dict], name: str = "Apple") -> np.ndarray:
+    """Draw contour, box and "<name> N" label for each detection on a copy of ``image``."""
     annotated_image = image.copy()
 
     if not apples:
-        cv.putText(annotated_image, "No apples found", (10, 30), cv.FONT_HERSHEY_SIMPLEX, 0.8, (0, 0, 255), 1)
+        cv.putText(annotated_image, f"No {name.lower()}s found", (10, 30), cv.FONT_HERSHEY_SIMPLEX, 0.8, (0, 0, 255), 1)
         return annotated_image
 
     for apple in apples:
         x, y, w, h = apple["bbox"]
         cv.drawContours(annotated_image, [apple["contour"]], -1, (0, 255, 0), 2)
         cv.rectangle(annotated_image, (x, y), (x + w, y + h), (255, 0, 0), 2)
-        cv.putText(annotated_image, f"Apple {apple['id']}", (x, max(20, y - 10)), cv.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 255), 2, cv.LINE_AA)
+        cv.putText(annotated_image, f"{name} {apple['id']}", (x, max(20, y - 10)), cv.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 255), 2, cv.LINE_AA)
 
     return annotated_image
 

@@ -26,6 +26,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
+from module.fruits import get_profile
 from module.Module1.model import PreprocessingResult
 from module.Module1.preprocessing import preprocess_image_with_steps
 from module.object_detection import annotate_apples, detect_objects
@@ -91,6 +92,7 @@ def _white_segmented_background(
 
 def detect_apples(
     source: np.ndarray,
+    fruit: str = "apple",
 ) -> tuple[PreprocessingResult, np.ndarray, list[dict], np.ndarray, str]:
     """Run Module 1 preprocessing and Module 2 detection on a decoded image.
 
@@ -110,9 +112,9 @@ def detect_apples(
             preprocessing.refined_mask,
         )
 
-    # Module 2: locate apples and return a bounding box for each one, plus an
-    # annotated image that can be displayed in the result panel.
-    detected_apples, annotated, _mask, message = detect_objects(processed)
+    # Module 2: locate the picked fruit and return a bounding box for each one,
+    # plus an annotated image that can be displayed in the result panel.
+    detected_apples, annotated, _mask, message = detect_objects(processed, get_profile(fruit))
     return preprocessing, processed, detected_apples, annotated, message
 
 

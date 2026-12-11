@@ -367,6 +367,50 @@ def create_apple_candidate_mask(
     return candidate_mask
 
 
+# Step 3A (banana) - HSV Banana Candidate Mask
+def create_banana_candidate_mask(
+    image: np.ndarray,
+) -> np.ndarray:
+    """
+    Create an initial banana candidate mask using green, yellow and
+    brown HSV colour ranges (unripe, ripe and overripe peel).
+
+    Args:
+        image: Source image in OpenCV BGR format.
+
+    Returns:
+        A binary mask whose white pixels have likely banana colours.
+    """
+
+    _validate_bgr(image)
+
+    hsv = cv2.cvtColor(
+        image,
+        cv2.COLOR_BGR2HSV,
+    )
+
+    candidate_mask = np.zeros(hsv.shape[:2], dtype=np.uint8)
+    for lower, upper in (
+        ([30, 45, 35], [90, 255, 255]),  # green: unripe peel
+        ([15, 60, 60], [38, 255, 255]),  # yellow: ripe peel
+        ([5, 60, 30], [20, 255, 200]),  # brown: overripe peel and spots
+    ):
+        candidate_mask = cv2.bitwise_or(
+            candidate_mask,
+            cv2.inRange(
+                hsv,
+                np.array(lower, dtype=np.uint8),
+                np.array(upper, dtype=np.uint8),
+            ),
+        )
+
+    # Remove isolated noise, then fill small gaps, as for apples.
+    candidate_mask = apply_opening(candidate_mask)
+    candidate_mask = apply_closing(candidate_mask)
+
+    return candidate_mask
+
+
 # Step 3B - GrabCut Background Segmentation
 def segment_background_with_steps(
     image: np.ndarray,
