@@ -121,8 +121,9 @@ class ClassificationTest(unittest.TestCase):
                 f"live {name}: {outcome[0]}"
                 for outcome in outcomes if outcome is not None and outcome is not _NOT_APPLE
             ]
-        # These are every held-out apple a banana detector boxes, so this is
-        # 3 of 300 held-out apple photos (it was 22 before apples joined "Not Banana").
+        # The lists are every held-out apple shown as a banana before apples
+        # joined "Not Banana": 22 then. With this model a scan of all 300
+        # held-out apples finds 3, all in these lists.
         self.assertLessEqual(len(shown), 3, shown)
 
     def test_banana_model_classes(self):
