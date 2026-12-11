@@ -58,6 +58,7 @@ class ImageAnalysis:
     preprocessing: PreprocessingResult
     apples: list[AppleResult]
     detection_message: str
+    fruit: str = "apple"
 
 
 def decode_image(image_bytes: bytes) -> np.ndarray:
@@ -132,11 +133,12 @@ def crop_apple(
     return np.ascontiguousarray(preprocessing.resized[y:y + height, x:x + width])
 
 
-def analyse_image(image_bytes: bytes) -> ImageAnalysis:
+def analyse_image(image_bytes: bytes, fruit: str = "apple") -> ImageAnalysis:
     """Run preprocessing, detection, and classification on one image."""
+    profile = get_profile(fruit)
     # Modules 1 and 2: decode the browser bytes, then preprocess and detect.
     source = decode_image(image_bytes)
-    preprocessing, processed, detected_apples, annotated, message = detect_apples(source)
+    preprocessing, processed, detected_apples, annotated, message = detect_apples(source, fruit)
     apple_results: list[AppleResult] = []
     kept_detections: list[dict] = []
     rejected_count = 0
@@ -170,12 +172,12 @@ def analyse_image(image_bytes: bytes) -> ImageAnalysis:
             try:
                 # This is the exact call that reaches the teammate-trained SVM
                 # in module/classification.py. It returns the winning class,
-                # confidence, and probabilities for all six ripeness classes.
-                prediction = predict_ripeness(crop)
+                # confidence, and probabilities for every ripeness class.
+                prediction = predict_ripeness(crop, fruit=fruit)
 
-                # A model trained with a "Not Apple" class can recognise a
-                # leaf, hand or branch the colour/shape tests let through.
-                # Discard it rather than reporting an invented ripeness.
+                # A model trained with a reject class ("Not Apple") can
+                # recognise a leaf, hand or branch the colour/shape tests let
+                # through. Discard it rather than reporting an invented ripeness.
                 if not prediction.get("is_apple", True):
                     rejected_count += 1
                     continue
@@ -212,13 +214,15 @@ def analyse_image(image_bytes: bytes) -> ImageAnalysis:
         ):
             detection["id"] = new_id
             result.apple_id = new_id
-        annotated = annotate_apples(processed, kept_detections)
+        annotated = annotate_apples(processed, kept_detections, profile.name)
 
-        ignored = f"{rejected_count} object(s) ignored: not recognised as an apple."
+        name = profile.name.lower()
+        article = "an" if name[0] in "aeiou" else "a"
+        ignored = f"{rejected_count} object(s) ignored: not recognised as {article} {name}."
         if apple_results:
-            message = f"Apple detected! Found {len(apple_results)} apple(s). {ignored}"
+            message = f"{profile.name} detected! Found {len(apple_results)} {name}(s). {ignored}"
         else:
-            message = f"No apple found in the image. {ignored}"
+            message = f"No {name} found in the image. {ignored}"
 
     # Return one structured object instead of letting the UI depend directly
     # on the internal outputs of every processing module.
@@ -229,4 +233,5 @@ def analyse_image(image_bytes: bytes) -> ImageAnalysis:
         preprocessing=preprocessing,
         apples=apple_results,
         detection_message=message,
+        fruit=fruit,
     )

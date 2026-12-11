@@ -8,22 +8,20 @@ import joblib
 import numpy as np
 from skimage.feature import graycomatrix, graycoprops
 
+from module.fruits import get_profile
 
-REPO_ROOT = Path(__file__).resolve().parents[1]
-MODEL_PATH = REPO_ROOT / "Model Training" / "svm_final_model.pkl"
+
 IMAGE_SIZE = (256, 256)
 
-# Optional seventh class. When the final model is trained with photos of leaves,
-# hands, branches and backgrounds (see Model Training/not_apple_images), the
-# SVM can answer "this is not an apple" instead of forcing one of the six
-# ripeness labels onto it. Must match NOT_APPLE_LABEL in train_final_model.py.
-# A model trained without that class simply never produces it, so behaviour is
-# unchanged until the model is retrained.
-NOT_APPLE_LABEL = "Not Apple"
-# Reject when the model puts at least this much probability on "Not Apple".
-# Comparing against the whole apple side (1 - p) rather than the single best
-# ripeness class matters: a leaf's apple probability is split across six
-# ripeness classes, so no single one of them would ever beat "Not Apple".
+# Optional extra class per fruit, its profile's reject_label ("Not Apple",
+# "Not Banana"). When a model is trained with photos of leaves, hands,
+# branches and backgrounds (see Model Training/not_apple_images), the SVM can
+# answer "this is not the fruit" instead of forcing a ripeness label onto it.
+# A model trained without that class simply never produces it.
+# Reject when the model puts at least this much probability on that class.
+# Comparing against the whole ripeness side (1 - p) rather than the single best
+# ripeness class matters: a leaf's probability is split across the ripeness
+# classes, so no single one of them would ever beat the reject class.
 NOT_APPLE_REJECT_PROBABILITY = 0.5
 
 
@@ -108,23 +106,24 @@ def preprocess_image_fast(image: np.ndarray) -> np.ndarray:
     return apply_clahe(segmented)
 
 
-@lru_cache(maxsize=1)
-def _load_artifacts():
-    if not MODEL_PATH.exists():
-        raise FileNotFoundError(f"SVM model file not found: {MODEL_PATH}")
+@lru_cache(maxsize=4)
+def _load_artifacts(model_path: Path):
+    if not model_path.exists():
+        raise FileNotFoundError(f"SVM model file not found: {model_path}")
 
-    payload = joblib.load(MODEL_PATH)
+    payload = joblib.load(model_path)
     model = payload["model"] if isinstance(payload, dict) else payload
     encoder = payload["label_encoder"] if isinstance(payload, dict) else None
     if encoder is None:
-        raise ValueError(f"Label encoder missing from SVM model file: {MODEL_PATH}")
+        raise ValueError(f"Label encoder missing from SVM model file: {model_path}")
     return model, encoder
 
 
-def predict_ripeness(image: np.ndarray, *, fast: bool = False) -> dict:
-    """Predict ripeness, optionally using the low-latency live-camera path."""
+def predict_ripeness(image: np.ndarray, *, fast: bool = False, fruit: str = "apple") -> dict:
+    """Predict ripeness with the picked fruit's model, optionally using the low-latency live-camera path."""
     _validate_image(image)
-    model, encoder = _load_artifacts()
+    profile = get_profile(fruit)
+    model, encoder = _load_artifacts(profile.model_path)
 
     model_input = _prepare_image(image, fast=fast)
     probabilities = model.predict_proba(model_input)[0]
@@ -134,10 +133,11 @@ def predict_ripeness(image: np.ndarray, *, fast: bool = False) -> dict:
         label: float(probabilities[index]) for index, label in enumerate(classes)
     }
 
-    # Split off the optional "Not Apple" class so the label, confidence and
+    # Split off the optional reject class so the label, confidence and
     # probabilities seen by the UI and report stay purely about ripeness.
-    has_not_apple_class = NOT_APPLE_LABEL in class_probabilities
-    not_apple_probability = class_probabilities.pop(NOT_APPLE_LABEL, 0.0)
+    # "is_apple" keeps its old name but means "is the picked fruit".
+    has_not_apple_class = profile.reject_label in class_probabilities
+    not_apple_probability = class_probabilities.pop(profile.reject_label, 0.0)
     is_apple = not_apple_probability < NOT_APPLE_REJECT_PROBABILITY
 
     if has_not_apple_class:

@@ -21,6 +21,7 @@ from uuid import uuid4
 from PIL import Image, UnidentifiedImageError
 
 from image_pipeline import ImageAnalysis
+from module.fruits import get_profile
 from login import authenticated_supabase_client, current_user_id
 
 
@@ -111,7 +112,7 @@ def save_analysis(
             {
                 "analysis_id": analysis_id,
                 "apple_number": apple.apple_id,
-                "ripeness_label": apple.label,
+                "ripeness_label": get_profile(analysis.fruit).history_label(apple.label),
                 "confidence": apple.confidence,
                 "probabilities": apple.probabilities,
                 "classification_error": apple.classification_error,
