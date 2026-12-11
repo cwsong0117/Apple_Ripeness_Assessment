@@ -103,6 +103,18 @@ def is_banana_shape(metrics: dict) -> bool:
     )
 
 
+def is_banana_live_shape(metrics: dict) -> bool:
+    """The banana test for live video, where ``metrics`` also says whether the blob spans the frame.
+
+    A wooden desk in banana colours merges with the banana lying on it into one
+    blob that still passes the shape test, even in perspective. The desk runs
+    out of the frame on both sides; a banana in view does not.
+    """
+    # shortcut: a desk corner touching two adjacent edges still passes; add a
+    # border-contact limit if real footage shows one.
+    return is_banana_shape(metrics) and not metrics["spans_frame"]
+
+
 # ==========================================
 # 0b. CONTOUR-DETECTION HELPERS
 # ==========================================

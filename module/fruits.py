@@ -16,7 +16,7 @@ from module.Module1.preprocessing import (
     create_apple_candidate_mask,
     create_banana_candidate_mask,
 )
-from module.object_detection import is_apple_shape, is_banana_shape
+from module.object_detection import is_apple_shape, is_banana_live_shape, is_banana_shape
 
 MODEL_DIR = Path(__file__).resolve().parents[1] / "Model Training"
 
@@ -70,7 +70,7 @@ BANANA = FruitProfile(
     stages=("Unripe", "Half-ripe", "Ripe", "Overripe"),
     reject_label="Not Banana",
     is_shape=is_banana_shape,
-    is_live_shape=is_banana_shape,
+    is_live_shape=is_banana_live_shape,
     live_rank_metric="solidity",
     split_touching=False,
     candidate_mask=create_banana_candidate_mask,

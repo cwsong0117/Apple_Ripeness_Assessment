@@ -236,7 +236,10 @@ class ApplePredictionProcessor:
         foreground_mask[_border_colours(smoothed)] = 0
 
         kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
-        image_area = detection_frame.shape[0] * detection_frame.shape[1]
+        detection_height, detection_width = detection_frame.shape[:2]
+        image_area = detection_height * detection_width
+        # Edge band, as in _border_colours: blurring rounds off a desk's corners.
+        edge = max(4, int(0.04 * min(detection_height, detection_width)))
         candidates: list[tuple[float, float, tuple[int, int, int, int]]] = []
         for candidate_mask in (colour_mask, foreground_mask):
             candidate_mask = cv2.morphologyEx(
@@ -262,10 +265,14 @@ class ApplePredictionProcessor:
                 # furniture and narrow background regions. Live video keeps
                 # slightly stricter solidity/extent limits than still images.
                 metrics = compute_shape_metrics(contour)
+                box = cv2.boundingRect(contour)
+                x, y, w, h = box
+                metrics["spans_frame"] = (
+                    (x <= edge and x + w >= detection_width - edge)
+                    or (y <= edge and y + h >= detection_height - edge)
+                )
                 if self._profile.is_live_shape(metrics):
-                    candidates.append(
-                        (metrics[self._profile.live_rank_metric], area, cv2.boundingRect(contour))
-                    )
+                    candidates.append((metrics[self._profile.live_rank_metric], area, box))
 
         # Both masks usually find the same fruit. Keep the best-shaped box for
         # each object (the roundest apple, the most solid banana): a fruit
