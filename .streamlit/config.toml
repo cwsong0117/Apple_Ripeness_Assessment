@@ -1,1 +1,5 @@
 [server]
+
+[theme]
+# UI/styles.css is designed for light mode, so don't follow a device's dark setting.
+base = "light"

@@ -1182,6 +1182,13 @@ hr, [data-testid="stDivider"] hr {
         white-space: nowrap;
     }
 
+    /* Three input-method buttons share a phone's width: let a long label
+       such as "Upload images" wrap instead of being cut off. */
+    .stButtonGroup [role="radiogroup"] button [data-testid="stMarkdownContainer"] p {
+        white-space: normal;
+        line-height: 1.15;
+    }
+
     /* Give the live preview the full card width and more vertical room —
        a phone holds the apple in portrait, so height is the scarce axis. */
     .st-key-live-camera-stage video { border-radius: 14px; }

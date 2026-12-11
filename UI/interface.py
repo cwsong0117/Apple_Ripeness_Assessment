@@ -817,7 +817,9 @@ def main() -> None:
         page_title="Apple Ripeness System",
         page_icon="🍎",
         layout="wide",
-        initial_sidebar_state="expanded",
+        # "auto" keeps the sidebar open on desktop but closed on phones,
+        # where an open sidebar covers the whole page.
+        initial_sidebar_state="auto",
     )
 
     # Do not render classifier controls until the visitor signs in with Google
