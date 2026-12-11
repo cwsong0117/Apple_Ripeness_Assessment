@@ -21,6 +21,7 @@ from module.fruits import APPLE, FruitProfile, get_profile  # What differs per f
 from module.object_detection import (  # Shape metrics and stick/leaf trimming.
     MIN_COMPONENT_FRACTION,
     compute_shape_metrics,
+    straighten_crop,
     trim_thin_attachments,
 )
 
@@ -38,6 +39,7 @@ MAX_MISSED_CYCLES = 3                  # detection cycles an apple can vanish be
 DETECTION_MAX_DIMENSION = 576          # run watershed on a small, aspect-preserving copy
 MAX_APPLES_PER_CYCLE = 4               # cap classification work per cycle so worst-case latency stays bounded
 BORDER_COLOUR_SHARE = 0.01             # a colour this common along the frame edge is treated as background
+CLASSIFY_CANVAS = 224                  # px: photos are classified on this canvas (resize_image)
 # Preferred capture mode. These are *ideal* rather than exact so a phone camera
 # — which reports portrait dimensions and often cannot deliver an exact frame
 # rate — can still negotiate its own closest mode instead of failing outright.
@@ -205,6 +207,11 @@ class ApplePredictionProcessor:
     def _detect_apple_boxes(self, frame: np.ndarray) -> list[tuple[int, int, int, int]]:
         """Detect apple-like colour regions and return padded bounding boxes."""
 
+        return [box for box, _ in self._detect(frame)]
+
+    def _detect(self, frame: np.ndarray) -> list[tuple[tuple[int, int, int, int], tuple]]:
+        """Detect the fruit: a padded box and its rotated box (cv2.minAreaRect) for each."""
+
         if frame is None or frame.size == 0:
             return []
 
@@ -272,50 +279,81 @@ class ApplePredictionProcessor:
                     or (y <= edge and y + h >= detection_height - edge)
                 )
                 if self._profile.is_live_shape(metrics):
-                    candidates.append((metrics[self._profile.live_rank_metric], area, box))
+                    candidates.append(
+                        (metrics[self._profile.live_rank_metric], area, box, cv2.minAreaRect(contour))
+                    )
 
         # Both masks usually find the same fruit. Keep the best-shaped box for
         # each object (the roundest apple, the most solid banana): a fruit
         # alone scores higher than fruit+palm or fruit+leaves.
         candidates.sort(key=lambda item: item[0], reverse=True)
-        kept: list[tuple[float, tuple[int, int, int, int]]] = []
-        for _, area, box in candidates:
-            if all(_overlap(box, other) < 0.6 for _, other in kept):
-                kept.append((area, box))
+        kept: list[tuple[float, tuple[int, int, int, int], tuple]] = []
+        for _, area, box, rect in candidates:
+            if all(_overlap(box, other) < 0.6 for _, other, _ in kept):
+                kept.append((area, box, rect))
 
         if not kept:
             return []
 
         # Ignore small coloured fragments relative to the principal apples.
-        largest_area = max(area for area, _ in kept)
-        boxes = [box for area, box in kept if area >= 0.18 * largest_area]
+        largest_area = max(area for area, _, _ in kept)
+        found = [(box, rect) for area, box, rect in kept if area >= 0.18 * largest_area]
 
         if scale < 1.0:
             inv_scale = 1.0 / scale
-            boxes = [
+            found = [
                 (
-                    int(x * inv_scale), int(y * inv_scale),
-                    int(w * inv_scale), int(h * inv_scale),
+                    (
+                        int(x * inv_scale), int(y * inv_scale),
+                        int(w * inv_scale), int(h * inv_scale),
+                    ),
+                    ((cx * inv_scale, cy * inv_scale), (rw * inv_scale, rh * inv_scale), angle),
                 )
-                for x, y, w, h in boxes
+                for (x, y, w, h), ((cx, cy), (rw, rh), angle) in found
             ]
 
         # A tight watershed box can cut off the apple edge. Add a small margin
         # before classification and clamp it to the source frame.
-        padded_boxes = []
-        for x, y, w, h in boxes:
+        detections = []
+        for (x, y, w, h), rect in found:
             pad = max(4, int(round(0.08 * max(w, h))))
             left = max(0, x - pad)
             top = max(0, y - pad)
             right = min(width, x + w + pad)
             bottom = min(height, y + h + pad)
-            padded_boxes.append((left, top, right - left, bottom - top))
+            detections.append(((left, top, right - left, bottom - top), rect))
 
-        return padded_boxes
+        return detections
 
     # --------------------------------------------------------
     # Classification of one cropped ROI 
     # --------------------------------------------------------
+
+    def _classification_crop(
+        self, frame: np.ndarray, box: tuple[int, int, int, int], rect: tuple
+    ) -> np.ndarray:
+        """The region the classifier sees for one detection.
+
+        A fruit whose profile says so (banana) is cut along its rotated box,
+        turned level, on the canvas photos are classified on: the model learned
+        from crops at that scale, and its texture features change with scale.
+        """
+        if not self._profile.straighten:
+            x, y, w, h = box
+            return np.ascontiguousarray(frame[y:y + h, x:x + w])
+
+        # The same scaling as resize_image, without its white border.
+        height, width = frame.shape[:2]
+        scale = min(CLASSIFY_CANVAS / width, CLASSIFY_CANVAS / height)
+        small = cv2.resize(
+            frame,
+            (max(1, int(round(width * scale))), max(1, int(round(height * scale)))),
+            interpolation=cv2.INTER_AREA if scale < 1.0 else cv2.INTER_LINEAR,
+        )
+        (cx, cy), (rect_w, rect_h), angle = rect
+        return straighten_crop(
+            small, ((cx * scale, cy * scale), (rect_w * scale, rect_h * scale), angle)
+        )
 
     def _classify_roi(self, roi: np.ndarray) -> tuple[str, float] | None:
         """Classify one apple region, or return ``None`` when it is unreliable."""
@@ -360,13 +398,13 @@ class ApplePredictionProcessor:
 
         try:
             try:
-                boxes = self._detect_apple_boxes(frame)
+                detections = self._detect(frame)
             except Exception:
-                boxes = []
+                detections = []
             # Tracking and classification are owned by this single worker.
             # Keep them outside the state lock so recv() can continue sending
             # preview frames while inference is running.
-            predictions = self._update_tracks(boxes, frame)
+            predictions = self._update_tracks(detections, frame)
         except Exception:
             predictions = []
         finally:
@@ -421,17 +459,19 @@ class ApplePredictionProcessor:
         return best_id
 
     def _update_tracks(
-        self, boxes: list[tuple[int, int, int, int]], frame: np.ndarray
+        self, detections: list[tuple[tuple[int, int, int, int], tuple]], frame: np.ndarray
     ) -> list[ApplePrediction]:
-        """Update track identities and prediction histories for new detections."""
+        """Update track identities and prediction histories for new (box, rotated box) detections."""
 
-        if len(boxes) > MAX_APPLES_PER_CYCLE:
-            boxes = sorted(boxes, key=lambda b: b[2] * b[3], reverse=True)[:MAX_APPLES_PER_CYCLE]
+        if len(detections) > MAX_APPLES_PER_CYCLE:
+            detections = sorted(
+                detections, key=lambda d: d[0][2] * d[0][3], reverse=True
+            )[:MAX_APPLES_PER_CYCLE]
 
         unmatched_ids = set(self._tracks)
-        assignments: dict[int, tuple[int, int, int, int]] = {}
+        assignments: dict[int, tuple[tuple[int, int, int, int], tuple]] = {}
 
-        for box in boxes:
+        for box, rect in detections:
             track_id = self._match_track(box, unmatched_ids)
             if track_id is None:
                 # Reuse the lowest available display ID. Temporary detection
@@ -455,7 +495,7 @@ class ApplePredictionProcessor:
                 self._tracks[track_id] = _Track(track_id, box)
             else:
                 unmatched_ids.discard(track_id)
-            assignments[track_id] = box
+            assignments[track_id] = (box, rect)
 
         # Age out apples that briefly drop out of detection instead of
         # discarding their stabilization history on the very next frame.
@@ -466,7 +506,7 @@ class ApplePredictionProcessor:
                 del self._tracks[track_id]
 
         predictions = []
-        for track_id, box in assignments.items():
+        for track_id, (box, rect) in assignments.items():
             track = self._tracks[track_id]
             # Smooth the overlay and crop coordinates to reduce webcam jitter.
             old = track.bbox
@@ -478,8 +518,7 @@ class ApplePredictionProcessor:
 
             # Classify the current detection, not the smoothed overlay box;
             # the latter intentionally trails motion and can clip the apple.
-            x, y, w, h = box
-            sub_roi = np.ascontiguousarray(frame[y:y + h, x:x + w])
+            sub_roi = self._classification_crop(frame, box, rect)
             try:
                 outcome = self._classify_roi(sub_roi)
             except Exception:
