@@ -29,7 +29,7 @@ if str(PROJECT_ROOT) not in sys.path:
 from module.fruits import get_profile
 from module.Module1.model import PreprocessingResult
 from module.Module1.preprocessing import preprocess_image_with_steps
-from module.object_detection import annotate_apples, detect_objects
+from module.object_detection import annotate_apples, detect_objects, straighten_crop
 
 
 MAX_IMAGE_SIZE_BYTES = 10 * 1024 * 1024
@@ -133,6 +133,22 @@ def crop_apple(
     return np.ascontiguousarray(preprocessing.resized[y:y + height, x:x + width])
 
 
+def crop_detection(
+    preprocessing: PreprocessingResult,
+    detection: dict,
+    fruit: str = "apple",
+) -> np.ndarray:
+    """The crop the classifier sees for one detection; training uses it too.
+
+    A fruit whose profile says so (banana) is cut along its rotated box and
+    turned level, so a diagonal banana looks like the level ones the model
+    learned from.
+    """
+    if get_profile(fruit).straighten:
+        return straighten_crop(preprocessing.resized, cv2.minAreaRect(detection["contour"]))
+    return crop_apple(preprocessing, detection["bbox"])
+
+
 def analyse_image(image_bytes: bytes, fruit: str = "apple") -> ImageAnalysis:
     """Run preprocessing, detection, and classification on one image."""
     profile = get_profile(fruit)
@@ -161,7 +177,7 @@ def analyse_image(image_bytes: bytes, fruit: str = "apple") -> ImageAnalysis:
         apple_id = int(detected_apple["id"])
 
         # Classification performs its own preprocessing (see crop_apple).
-        crop = crop_apple(preprocessing, (x, y, width, height))
+        crop = crop_detection(preprocessing, detected_apple, fruit)
 
         label = "Unavailable"
         confidence = 0.0

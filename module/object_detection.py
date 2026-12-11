@@ -115,6 +115,26 @@ def is_banana_live_shape(metrics: dict) -> bool:
     return is_banana_shape(metrics) and not metrics["spans_frame"]
 
 
+def straighten_crop(image: np.ndarray, rect) -> np.ndarray:
+    """Cut a rotated box (as ``cv.minAreaRect`` gives it) out of ``image``, turned level.
+
+    The long side ends up horizontal. The banana model learns from level
+    bananas; a diagonal one cut with an upright box is mostly background, which
+    shifts its colour features toward another stage.
+    """
+    corners = cv.boxPoints(rect)
+    # Start at the corner where a long side begins.
+    if np.linalg.norm(corners[1] - corners[0]) < np.linalg.norm(corners[2] - corners[1]):
+        corners = np.roll(corners, -1, axis=0)
+    length = max(1, int(round(np.linalg.norm(corners[1] - corners[0]))))
+    width = max(1, int(round(np.linalg.norm(corners[2] - corners[1]))))
+    matrix = cv.getAffineTransform(
+        corners[:3].astype(np.float32),
+        np.float32([[0, 0], [length, 0], [length, width]]),
+    )
+    return cv.warpAffine(image, matrix, (length, width), borderMode=cv.BORDER_REPLICATE)
+
+
 # ==========================================
 # 0b. CONTOUR-DETECTION HELPERS
 # ==========================================

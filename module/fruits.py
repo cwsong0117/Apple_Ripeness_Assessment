@@ -38,6 +38,8 @@ class FruitProfile:
     live_rank_metric: str
     # Split touching fruit with a watershed (it would cut a banana in two).
     split_touching: bool
+    # Classify the fruit cut out turned level: the banana photos it learns from are all level.
+    straighten: bool
     # Colour mask used by the live camera, where there is no segmentation.
     candidate_mask: Callable[[np.ndarray], np.ndarray]
 
@@ -59,6 +61,7 @@ APPLE = FruitProfile(
     ),
     live_rank_metric="circularity",
     split_touching=True,
+    straighten=False,
     candidate_mask=create_apple_candidate_mask,
 )
 
@@ -73,6 +76,7 @@ BANANA = FruitProfile(
     is_live_shape=is_banana_live_shape,
     live_rank_metric="solidity",
     split_touching=False,
+    straighten=True,
     candidate_mask=create_banana_candidate_mask,
 )
 

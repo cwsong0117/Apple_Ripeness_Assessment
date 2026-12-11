@@ -220,7 +220,7 @@ def detector_crop(path: Path, fruit: str = "apple") -> np.ndarray | None:
     used; each dataset photo shows one ripeness level.
     """
     # Imported here so --whole-images does not need the app's image pipeline.
-    from UI.image_pipeline import crop_apple, decode_image, detect_apples
+    from UI.image_pipeline import crop_detection, decode_image, detect_apples
 
     try:
         preprocessing, _, apples, _, _ = detect_apples(decode_image(path.read_bytes()), fruit)
@@ -230,7 +230,7 @@ def detector_crop(path: Path, fruit: str = "apple") -> np.ndarray | None:
         return None
 
     largest = max(apples, key=lambda apple: apple["bbox"][2] * apple["bbox"][3])
-    return crop_apple(preprocessing, tuple(largest["bbox"]))
+    return crop_detection(preprocessing, largest, fruit)
 
 
 def crop_features(crop: np.ndarray) -> np.ndarray:
