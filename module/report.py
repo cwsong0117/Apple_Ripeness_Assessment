@@ -16,6 +16,8 @@ import numpy as np
 import requests
 from fpdf import FPDF
 
+from module.fruits import FruitProfile, get_profile
+
 GEMINI_API_KEY_ENV = "GEMINI_API_KEY"
 GEMINI_MODEL_ENV = "GEMINI_MODEL"
 DEFAULT_GEMINI_MODEL = "gemini-3.7-flash"
@@ -56,10 +58,10 @@ def _wrap_label(text: str, width: int = 42) -> str:
     return text if len(text) <= width else text[: width - 3] + "..."
 
 
-def _ordered_labels(labels) -> list[str]:
+def _ordered_labels(labels, order=CLASS_ORDER) -> list[str]:
     labels = list(labels)
-    return [label for label in CLASS_ORDER if label in labels] + [
-        label for label in labels if label not in CLASS_ORDER
+    return [label for label in order if label in labels] + [
+        label for label in labels if label not in order
     ]
 
 
@@ -108,11 +110,13 @@ def _clean_text_field(text: Any) -> str:
     return text.strip()
 
 
-def _build_prompt(mode: str, summary: dict) -> str:
+def _build_prompt(mode: str, summary: dict, profile: FruitProfile) -> str:
+    fruit = profile.name.lower()
+    article = "an" if fruit[0] in "aeiou" else "a"
     distribution = ", ".join(
         f"{label}: {summary['counts'].get(label, 0)}"
-        for label in _ordered_labels(summary["counts"].keys())
-    ) or "No classified apples"
+        for label in _ordered_labels(summary["counts"].keys(), profile.stages)
+    ) or f"No classified {fruit}s"
 
     items = []
     for result in summary["results"][:60]:
@@ -127,14 +131,14 @@ def _build_prompt(mode: str, summary: dict) -> str:
             for label, prob in sorted_probs
         )
         items.append(
-            f"Apple {result.get('apple_id', '-')}: "
+            f"{profile.name} {result.get('apple_id', '-')}: "
             f"predicted={result.get('label', 'Unknown')}; "
             f"confidence={_safe_float(result.get('confidence')):.1%}; "
             f"probabilities: {probability_text}"
         )
 
     return f"""
-Write a short farmer-oriented interpretation of an apple ripeness
+Write a short farmer-oriented interpretation of {article} {fruit} ripeness
 classification result.
 
 The machine-learning model has already made the classification.
@@ -143,7 +147,7 @@ recommendation.
 
 DATA:
 Analysis type: {mode}
-Total apples: {summary['total']}
+Total {fruit}s: {summary['total']}
 Ripeness distribution: {distribution}
 
 Classification results:
@@ -181,17 +185,18 @@ Return only the JSON object.
 """
 
 
-def _fallback_sections(mode: str, summary: dict) -> dict[str, str]:
+def _fallback_sections(mode: str, summary: dict, profile: FruitProfile) -> dict[str, str]:
+    fruit = profile.name.lower()
     if summary["total"] == 0:
         return {
             "overall_assessment": (
-                "No apples were classified successfully in this run. Review detection and "
+                f"No {fruit}s were classified successfully in this run. Review detection and "
                 "image quality before making a ripeness assessment."
             ),
-            "ripeness_interpretation": "No classified apples were available for comparison.",
+            "ripeness_interpretation": f"No classified {fruit}s were available for comparison.",
             "confidence_and_uncertainty": "No confidence statistics are available.",
             "farmer_recommendation": (
-                "Use a clearer image with the apple fully visible and adequate lighting, "
+                f"Use a clearer image with the {fruit} fully visible and adequate lighting, "
                 "then re-run the classification."
             ),
         }
@@ -200,12 +205,12 @@ def _fallback_sections(mode: str, summary: dict) -> dict[str, str]:
     low_count = len(summary["low_confidence"])
     distribution = ", ".join(
         f"{label}: {summary['counts'].get(label, 0)}"
-        for label in _ordered_labels(summary["counts"].keys())
+        for label in _ordered_labels(summary["counts"].keys(), profile.stages)
     )
     return {
         "overall_assessment": (
-            f"The run classified {summary['total']} apple(s). The most common predicted stage "
-            f"was {dominant} ({dominant_count} apple(s)), with a mean confidence of "
+            f"The run classified {summary['total']} {fruit}(s). The most common predicted stage "
+            f"was {dominant} ({dominant_count} {fruit}(s)), with a mean confidence of "
             f"{summary['confidence']['mean']:.1%}."
         ),
         "ripeness_interpretation": (
@@ -302,13 +307,16 @@ def _parse_gemini_response(data: dict) -> dict[str, str]:
     raise RuntimeError("Gemini returned an empty response.")
 
 
-def generate_gemini_summary(mode: str, summary: dict) -> tuple[dict[str, str], str | None]:
+def generate_gemini_summary(
+    mode: str, summary: dict, fruit: str = "apple"
+) -> tuple[dict[str, str], str | None]:
     """Returns (sections, error). sections always has all SECTION_KEYS populated."""
+    profile = get_profile(fruit)
     key = os.getenv(GEMINI_API_KEY_ENV, "").strip()
     if not key:
-        return _fallback_sections(mode, summary), "GEMINI_API_KEY is not set."
+        return _fallback_sections(mode, summary, profile), "GEMINI_API_KEY is not set."
 
-    prompt = _build_prompt(mode, summary)
+    prompt = _build_prompt(mode, summary, profile)
     last_error: str | None = None
     models = _candidate_models()
     for model_name in models:
@@ -343,7 +351,7 @@ def generate_gemini_summary(mode: str, summary: dict) -> tuple[dict[str, str], s
                     continue
             if model_name == models[-1]:
                 break
-    return _fallback_sections(mode, summary), f"Gemini report generation failed: {last_error or 'Unknown Gemini API error'}"
+    return _fallback_sections(mode, summary, profile), f"Gemini report generation failed: {last_error or 'Unknown Gemini API error'}"
 
 
 class _ReportPDF(FPDF):
@@ -397,10 +405,10 @@ def _add_subsection(pdf: FPDF, title: str, body: str) -> None:
     pdf.ln(2)
 
 
-def _add_distribution(pdf: FPDF, counts: dict[str, int], total: int) -> None:
+def _add_distribution(pdf: FPDF, counts: dict[str, int], total: int, order=CLASS_ORDER) -> None:
     _add_section(pdf, "Ripeness Distribution")
     max_count = max(counts.values(), default=1)
-    for label in _ordered_labels(counts.keys()):
+    for label in _ordered_labels(counts.keys(), order):
         count = counts[label]
         pct = count / total if total else 0.0
         pdf.set_font("Helvetica", "", 9)
@@ -432,12 +440,14 @@ def create_pdf_report(
     results: list[dict],
     metadata: dict | None = None,
     include_images: bool = False,
+    fruit: str = "apple",
 ) -> tuple[bytes, dict, str | None]:
+    profile = get_profile(fruit)
     metadata = metadata or {}
     summary = summarize_results(results)
-    ai_sections, ai_error = generate_gemini_summary(mode, summary)
+    ai_sections, ai_error = generate_gemini_summary(mode, summary, fruit)
 
-    title = "Apple Ripeness Assessment Report"
+    title = f"{profile.name} Ripeness Assessment Report"
     subtitle = {
         "single": "Single Image Analysis",
         "batch": "Batch Analysis",
@@ -465,7 +475,7 @@ def create_pdf_report(
     for key, value in metadata.items():
         _add_key_value(pdf, key, str(value))
 
-    _add_distribution(pdf, summary["counts"], summary["total"])
+    _add_distribution(pdf, summary["counts"], summary["total"], profile.stages)
 
     _add_section(pdf, "AI-Assisted Assessment")
     for section_key in SECTION_KEYS:
@@ -480,7 +490,7 @@ def create_pdf_report(
         pdf.set_text_color(0, 0, 0)
 
     _add_section(pdf, "Classification Results")
-    headers = ["Source", "Apple", "Ripeness", "Confidence", "BBox"]
+    headers = ["Source", profile.name, "Ripeness", "Confidence", "BBox"]
     widths = [45, 18, 32, 28, 55]
 
     def draw_table_header() -> None:
@@ -511,7 +521,7 @@ def create_pdf_report(
         pdf.ln()
 
     if include_images:
-        _add_section(pdf, "Apple Overviews")
+        _add_section(pdf, f"{profile.name} Overviews")
         for result in summary["results"]:
             stream = _crop_stream(result.get("image"))
             if stream is None:
@@ -523,7 +533,7 @@ def create_pdf_report(
             pdf.set_x(x)
             pdf.set_font("Helvetica", "B", 9)
             title_line = (
-                f"{result.get('source', 'Image')} - Apple #{result.get('apple_id', '-')} - "
+                f"{result.get('source', 'Image')} - {profile.name} #{result.get('apple_id', '-')} - "
                 f"{result.get('label', 'Unknown')} ({_safe_float(result.get('confidence')):.1%})"
             )
             pdf.cell(0, 6, _ascii(title_line), ln=1)

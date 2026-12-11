@@ -32,6 +32,7 @@ if str(UI_DIRECTORY) not in sys.path:
     sys.path.insert(0, str(UI_DIRECTORY))
 
 from image_pipeline import ImageAnalysis, analyse_image
+from module.fruits import APPLE, FRUITS, FruitProfile, get_profile
 from module.report import create_pdf_report
 from analysis_repository import (
     AnalysisRepositoryError,
@@ -146,13 +147,21 @@ def _render_camera_security_notice() -> None:
         )
 
 
-def _clear_analysis_state() -> None:
-    """Remove still-image results when the user changes input context."""
-    st.session_state["analysis_input_hash"] = None
-    st.session_state.pop("analysis_batch_results", None)
-    st.session_state.pop("analysis_batch_errors", None)
-    st.session_state.pop("analysis_saved_count", None)
-    st.session_state.pop("analysis_save_errors", None)
+def _clear_analysis_state(state=st.session_state) -> None:
+    """Remove still-image results when the user changes input context or fruit."""
+    state["analysis_input_hash"] = None
+    state.pop("analysis_batch_results", None)
+    state.pop("analysis_batch_errors", None)
+    state.pop("analysis_saved_count", None)
+    state.pop("analysis_save_errors", None)
+    # The report is cached on the image hash, so the same photo assessed as
+    # another fruit would otherwise get the old fruit's report.
+    state.pop("analysis_report_hash", None)
+
+
+def _selected_fruit(state) -> str:
+    """The fruit picked on the scan page; apple until one is picked."""
+    return state.get("scan_fruit") or "apple"
 
 
 def render_scan_input() -> list[SelectedImage]:
@@ -163,6 +172,21 @@ def render_scan_input() -> list[SelectedImage]:
     still images to the normal Analyse-button flow.
     """
     st.subheader("Input")
+
+    st.segmented_control(
+        "Fruit",
+        options=list(FRUITS),
+        default="apple",
+        # A fruit must stay picked: clicking the selected one again keeps it.
+        required=True,
+        format_func=lambda key: f"{get_profile(key).icon} {get_profile(key).name}",
+        key="scan_fruit",
+        on_change=_clear_analysis_state,
+        label_visibility="collapsed",
+        width="stretch",
+    )
+    profile = get_profile(_selected_fruit(st.session_state))
+    fruit = profile.name.lower()
 
     input_method = st.segmented_control(
         "Input method",
@@ -214,12 +238,12 @@ def render_scan_input() -> list[SelectedImage]:
 
         st.html(
             '<div class="camera-guide"><span></span>'
-            "Center one apple</div>"
+            f"Center one {fruit}</div>"
         )
         if st.session_state[photo_camera_state_key]:
             with st.container(key="camera-scan-stage"):
                 camera_image = st.camera_input(
-                    "Take an apple photo",
+                    f"Take {'an' if fruit[0] in 'aeiou' else 'a'} {fruit} photo",
                     key="apple-photo-camera",
                     resolution="720p",
                 )
@@ -235,7 +259,7 @@ def render_scan_input() -> list[SelectedImage]:
 
     if input_method == "upload":
         uploaded_images = st.file_uploader(
-            "Drop apple images",
+            f"Drop {fruit} images",
             type=["jpg", "jpeg", "png"],
             accept_multiple_files=True,
             max_upload_size=10,
@@ -275,15 +299,14 @@ def render_scan_input() -> list[SelectedImage]:
                 language="powershell",
             )
         else:
-            live_camera_classification()
+            live_camera_classification(profile.key)
 
     return []
 
 
-def _ordered_probabilities(probabilities: dict[str, float]):
-    class_order = ["20%", "40%", "60%", "80%", "100%", "Overripe"]
-    known = [label for label in class_order if label in probabilities]
-    extras = [label for label in probabilities if label not in class_order]
+def _ordered_probabilities(probabilities: dict[str, float], stages):
+    known = [label for label in stages if label in probabilities]
+    extras = [label for label in probabilities if label not in stages]
     return [(label, probabilities[label]) for label in known + extras]
 
 
@@ -447,6 +470,7 @@ def render_report_section(analysis: ImageAnalysis, report_key: str = "single",) 
                 results=results,
                 metadata={"Detection message": analysis.detection_message},
                 include_images=True,
+                fruit=analysis.fruit,
             )
         st.session_state["analysis_report_pdf"] = pdf_bytes
         st.session_state["analysis_report_summary"] = summary
@@ -460,7 +484,7 @@ def render_report_section(analysis: ImageAnalysis, report_key: str = "single",) 
     st.divider()
     st.subheader("Assessment report")
     st.caption(
-        f"{summary['total']} apple(s) classified · "
+        f"{summary['total']} {analysis.fruit}(s) classified · "
         f"mean confidence {summary['confidence']['mean']:.1%}"
     )
     if ai_error:
@@ -469,7 +493,7 @@ def render_report_section(analysis: ImageAnalysis, report_key: str = "single",) 
     st.download_button(
         "📄 Export PDF report",
         data=pdf_bytes,
-        file_name=f"apple_ripeness_report_{datetime.now().strftime('%Y%m%d_%H%M%S')}.pdf",
+        file_name=f"{analysis.fruit}_ripeness_report_{datetime.now().strftime('%Y%m%d_%H%M%S')}.pdf",
         mime="application/pdf",
         width="stretch",
         key=f"export_pdf_button_{report_key}",
@@ -478,8 +502,9 @@ def render_report_section(analysis: ImageAnalysis, report_key: str = "single",) 
 
 def render_completed_analysis(analysis: ImageAnalysis, report_key: str = "single",) -> None:
     """Display detection and classification results."""
+    profile = get_profile(analysis.fruit)
     if not analysis.apples:
-        st.warning(analysis.detection_message or "No apple was detected.")
+        st.warning(analysis.detection_message or f"No {profile.name.lower()} was detected.")
         st.image(
             analysis.annotated,
             channels="BGR",
@@ -493,7 +518,7 @@ def render_completed_analysis(analysis: ImageAnalysis, report_key: str = "single
     st.html(
         '<div class="result-summary">'
         '<div class="result-stat">'
-        '<span>Apples found</span>'
+        f'<span>{profile.name}s found</span>'
         f'<strong>{len(analysis.apples)}</strong>'
         "</div>"
         '<div class="result-stat result-stat--primary">'
@@ -511,7 +536,7 @@ def render_completed_analysis(analysis: ImageAnalysis, report_key: str = "single
     st.image(
         analysis.annotated,
         channels="BGR",
-        caption="Detected apples",
+        caption=f"Detected {profile.name.lower()}s",
         width="stretch",
     )
 
@@ -523,12 +548,12 @@ def render_completed_analysis(analysis: ImageAnalysis, report_key: str = "single
                 st.image(
                     apple.crop,
                     channels="BGR",
-                    caption=f"Apple #{apple.apple_id}",
+                    caption=f"{profile.name} #{apple.apple_id}",
                     width="stretch",
                 )
 
             with details_column:
-                st.subheader(f"Apple #{apple.apple_id}")
+                st.subheader(f"{profile.name} #{apple.apple_id}")
 
                 if apple.classification_error:
                     st.error("Ripeness classification is currently unavailable.")
@@ -546,7 +571,7 @@ def render_completed_analysis(analysis: ImageAnalysis, report_key: str = "single
                 if apple.probabilities:
                     with st.expander("Class probabilities"):
                         for label, probability in _ordered_probabilities(
-                            apple.probabilities
+                            apple.probabilities, profile.stages
                         ):
                             st.write(f"{label}: {probability:.1%}")
 
@@ -630,7 +655,9 @@ def render_result_panel(selected_images: list[SelectedImage], preprocessing_slot
                     ):
                         # UI-to-model hand-off: analyse_image performs all
                         # preprocessing, detection, cropping, and SVM calls.
-                        completed_analysis = analyse_image(selected_image.data)
+                        completed_analysis = analyse_image(
+                            selected_image.data, _selected_fruit(st.session_state)
+                        )
                     completed_results.append(completed_analysis)
                     analysis_errors.append(None)
 
@@ -716,6 +743,15 @@ def _format_history_time(value: str) -> str:
         return value
 
 
+def _saved_profile(results: list[dict]) -> FruitProfile:
+    """The fruit of a saved analysis: banana results are stored as "Banana: <stage>"."""
+    for profile in FRUITS.values():
+        prefix = profile.history_label("")
+        if prefix and any(str(r.get("ripeness_label", "")).startswith(prefix) for r in results):
+            return profile
+    return APPLE
+
+
 def render_history_page() -> None:
     """Show the signed-in user's saved images and analysis results."""
     st.title("Analysis History")
@@ -759,21 +795,22 @@ def render_history_page() -> None:
                 st.caption(
                     f"Input: {record['input_method'].replace('_', ' ').title()}"
                 )
-                st.metric("Apples found", record["apple_count"])
-
-                if record.get("detection_message"):
-                    st.write(record["detection_message"])
-
                 results = sorted(
                     record.get("analysis_results") or [],
                     key=lambda item: item["apple_number"],
                 )
+                profile = _saved_profile(results)
+                st.metric(f"{profile.name}s found", record["apple_count"])
+
+                if record.get("detection_message"):
+                    st.write(record["detection_message"])
+
                 if not results:
-                    st.info("No apples were detected in this image.")
+                    st.info(f"No {profile.name.lower()}s were detected in this image.")
 
                 for result in results:
                     st.markdown(
-                        f"**Apple #{result['apple_number']}: "
+                        f"**{profile.name} #{result['apple_number']}: "
                         f"{result['ripeness_label']}**"
                     )
                     if result.get("classification_error"):
@@ -786,10 +823,10 @@ def render_history_page() -> None:
                         probabilities = result.get("probabilities") or {}
                         if probabilities:
                             with st.expander(
-                                f"Apple #{result['apple_number']} probabilities"
+                                f"{profile.name} #{result['apple_number']} probabilities"
                             ):
                                 for label, probability in _ordered_probabilities(
-                                    probabilities
+                                    probabilities, profile.stages
                                 ):
                                     st.write(f"{label}: {float(probability):.1%}")
 
@@ -828,6 +865,7 @@ def main() -> None:
     load_app_styles()
 
     selected_page = render_sidebar()
+    fruit_name = get_profile(_selected_fruit(st.session_state)).name
 
     if selected_page == "history":
         render_history_page()
@@ -840,7 +878,7 @@ def main() -> None:
         '<section class="app-hero">'
         '<div class="hero-copy">'
         '<div class="hero-kicker">Computer vision</div>'
-        "<h1>Apple Ripeness</h1>"
+        f"<h1>{fruit_name} Ripeness</h1>"
         "<p>Capture. Detect. Assess.</p>"
         "</div>"
         '<div class="hero-visual" aria-hidden="true">'
