@@ -16,13 +16,14 @@ Make sure you have:
 
 ### 2. Confirm that the trained model is present
 
-The application expects this file:
+The application expects these files, one model per fruit:
 
 ```text
 Model Training/svm_final_model.pkl
+Model Training/svm_banana_model.pkl
 ```
 
-It is included in the repository. If it is missing, restore or download it before running the application; ripeness classification will otherwise be unavailable.
+Both are included in the repository. If it is missing, restore or download it before running the application; ripeness classification will otherwise be unavailable.
 
 ### 3. Create and activate a virtual environment
 
@@ -110,10 +111,37 @@ python -m streamlit run app.py
 
 Then open `http://localhost:8501` if Streamlit does not open it automatically. Choose **Explore as guest** for a setup that does not use Supabase.
 
+## Banana model
+
+Bananas use their own model, `Model Training/svm_banana_model.pkl`. You only need the dataset below to retrain it.
+
+1. Download the BananaID dataset from <https://data.mendeley.com/datasets/h6n5srjjyw/1> and unzip it.
+2. Copy its four stage folders into `Banana Ripeness Dataset/` at the repository root. Rename `Half_Ripe` to `Half-ripe`: the folder names are the labels the app shows.
+
+   ```text
+   Banana Ripeness Dataset/
+       Unripe/
+       Half-ripe/
+       Ripe/
+       Overripe/
+   ```
+
+3. From the repository root, run:
+
+   ```bash
+   python "Model Training/train_final_model.py" --fruit banana
+   ```
+
+The dataset folder is ignored by Git. Trained on all 1,960 photos, the model labelled 81.7% of photos correctly in 5-fold cross-validation (Unripe 89.5%, Half-ripe 77.5%, Ripe 79.5%, Overripe 80.1%), and wrongly rejected 0.3% of real bananas as "Not Banana".
+
+The photos show five Indonesian banana varieties, one at a time, on a plain background. One variety, Ambon Lumut, stays green when ripe, so a green banana is not always unripe.
+
+Banana photos: Mutrofin S., Fatichah C., Yuniarti A., Setiawan E. (2025). *BananaID*. Mendeley Data, V1. doi:[10.17632/h6n5srjjyw.1](https://doi.org/10.17632/h6n5srjjyw.1). Licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+
 ## Common setup problems
 
 - **`ModuleNotFoundError`**: activate the virtual environment and reinstall `requirements.txt`.
-- **Classifier unavailable**: confirm that `Model Training/svm_final_model.pkl` exists and run Streamlit from the repository root.
+- **Classifier unavailable**: confirm that `Model Training/svm_final_model.pkl` (apples) or `Model Training/svm_banana_model.pkl` (bananas) exists and run Streamlit from the repository root.
 - **Google sign-in fails**: check the Supabase URL, publishable key, Google provider, and allowed redirect URL.
 - **Camera does not start**: allow camera access in the browser, close other applications using the webcam, and use HTTPS for remote deployments.
 - **Gemini warning in a report**: set `GEMINI_API_KEY`, or continue using the built-in fallback summary.

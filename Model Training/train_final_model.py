@@ -29,7 +29,7 @@ What the model is trained on:
     Pass --whole-images to reproduce the older whole-photo training.
 
 Output:
-    svm_final_model.pkl - saved via joblib, contains the fitted pipeline
+    svm_final_model.pkl (apple) or svm_banana_model.pkl (--fruit banana) - saved via joblib, contains the fitted pipeline
     (scaler + SVM) and the label encoder, ready to be loaded by predict.py.
 
 Requirements:
@@ -119,20 +119,27 @@ apply_clahe = _preprocessing.apply_clahe
 OUTPUT_DIR = Path(__file__).resolve().parent
 REPO_ROOT = OUTPUT_DIR.parent
 
-# Relative to the repository so the script runs on any machine.
-DATASET_DIR = REPO_ROOT / "Apple Ripeness Levels Image Dataset"
+# The app's fruit profiles give each fruit's reject label and model file.
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+from module.fruits import get_profile  # noqa: E402
 
-# OPTIONAL "Not Apple" class. Put photos of things the detector must NOT report
-# as apples (leaves, branches, hands, empty backgrounds, other fruit) in this
-# folder. It is deliberately kept OUTSIDE DATASET_DIR so the six-class
+# Relative to the repository so the script runs on any machine. Each
+# sub-folder is one ripeness stage, named exactly as the app shows it.
+DATASET_DIRS = {
+    "apple": REPO_ROOT / "Apple Ripeness Levels Image Dataset",
+    "banana": REPO_ROOT / "Banana Ripeness Dataset",
+}
+
+# OPTIONAL reject class ("Not Apple", "Not Banana": the fruit profile's
+# reject_label). Put photos of things the detector must NOT report as fruit
+# (leaves, branches, hands, empty backgrounds) in this folder; every fruit's
+# model uses it. It is deliberately kept OUTSIDE the datasets so the six-class
 # evaluation scripts (SVM.py, RandomForest.py, CNN.py, compare_model.py) and
 # the accuracy figures reported from them are unchanged.
-# Must match NOT_APPLE_LABEL in module/classification.py.
 NEGATIVES_DIR = OUTPUT_DIR / "not_apple_images"
-NOT_APPLE_LABEL = "Not Apple"
 MIN_NEGATIVES_WARNING = 60
 NOT_APPLE_REJECT_PROBABILITY = 0.5  # same rule the app uses
-FINAL_MODEL_PATH = OUTPUT_DIR / "svm_final_model.pkl"  # saved in module/ so predict.py finds it easily
 
 IMAGE_SIZE = (256, 256)
 VALID_EXTENSIONS = {".jpg", ".jpeg", ".png"}
@@ -204,21 +211,19 @@ def load_image(path: Path) -> np.ndarray | None:
     return cv2.resize(image, IMAGE_SIZE)
 
 
-def detector_crop(path: Path) -> np.ndarray | None:
+def detector_crop(path: Path, fruit: str = "apple") -> np.ndarray | None:
     """Return the crop the app would classify for this photo.
 
     Uses the same detect-and-crop functions as the app, so training crops
     cannot drift from served crops. Returns None when the detector finds no
-    apple (or the file cannot be read). With several detections the largest is
+    fruit (or the file cannot be read). With several detections the largest is
     used; each dataset photo shows one ripeness level.
     """
-    # Imported here so --whole-images does not need the app's modules.
-    if str(REPO_ROOT) not in sys.path:
-        sys.path.insert(0, str(REPO_ROOT))
+    # Imported here so --whole-images does not need the app's image pipeline.
     from UI.image_pipeline import crop_apple, decode_image, detect_apples
 
     try:
-        preprocessing, _, apples, _, _ = detect_apples(decode_image(path.read_bytes()))
+        preprocessing, _, apples, _, _ = detect_apples(decode_image(path.read_bytes()), fruit)
     except Exception:
         return None
     if not apples:
@@ -234,7 +239,8 @@ def crop_features(crop: np.ndarray) -> np.ndarray:
     return extract_features(preprocess_image(resized))
 
 
-def load_dataset(dataset_dir: Path, use_crops: bool = True) -> tuple[np.ndarray, np.ndarray]:
+def load_dataset(dataset_dir: Path, use_crops: bool = True,
+                 fruit: str = "apple") -> tuple[np.ndarray, np.ndarray]:
     if not dataset_dir.exists():
         raise FileNotFoundError(f"Dataset directory not found: {dataset_dir}")
 
@@ -243,20 +249,20 @@ def load_dataset(dataset_dir: Path, use_crops: bool = True) -> tuple[np.ndarray,
 
     X, y = [], []
     for class_dir in class_dirs:
-        _load_class_images(class_dir, class_dir.name, X, y, use_crops)
+        _load_class_images(class_dir, class_dir.name, X, y, use_crops, fruit)
 
     return np.array(X), np.array(y)
 
 
 def _load_class_images(class_dir: Path, label: str, X: list, y: list,
-                       use_crops: bool = True) -> int:
+                       use_crops: bool = True, fruit: str = "apple") -> int:
     """Extract features for every image in ``class_dir`` and append them with ``label``."""
     image_paths = [p for p in class_dir.iterdir() if p.suffix.lower() in VALID_EXTENSIONS]
 
     loaded = cropped = 0
     for img_path in image_paths:
         try:
-            crop = detector_crop(img_path) if use_crops else None
+            crop = detector_crop(img_path, fruit) if use_crops else None
             if crop is not None:
                 features = crop_features(crop)
                 cropped += 1
@@ -276,41 +282,60 @@ def _load_class_images(class_dir: Path, label: str, X: list, y: list,
     return loaded
 
 
-def add_negatives(X: np.ndarray, y: np.ndarray,
-                  use_crops: bool = True) -> tuple[np.ndarray, np.ndarray]:
-    """Append the optional "Not Apple" images, if the folder has any."""
+def add_negatives(X: np.ndarray, y: np.ndarray, reject_label: str = "Not Apple",
+                  use_crops: bool = True, fruit: str = "apple") -> tuple[np.ndarray, np.ndarray]:
+    """Append the optional reject-class images, if the folder has any."""
     if not NEGATIVES_DIR.exists():
-        print(f"No '{NOT_APPLE_LABEL}' folder ({NEGATIVES_DIR.name}) - training six ripeness classes only.")
+        print(f"No '{reject_label}' folder ({NEGATIVES_DIR.name}) - training ripeness classes only.")
         return X, y
 
     neg_X, neg_y = [], []
-    count = _load_class_images(NEGATIVES_DIR, NOT_APPLE_LABEL, neg_X, neg_y, use_crops)
+    count = _load_class_images(NEGATIVES_DIR, reject_label, neg_X, neg_y, use_crops, fruit)
     if count == 0:
-        print(f"'{NEGATIVES_DIR.name}' has no usable images - training six ripeness classes only.")
+        print(f"'{NEGATIVES_DIR.name}' has no usable images - training ripeness classes only.")
         return X, y
 
     if count < MIN_NEGATIVES_WARNING:
-        print(f"  WARNING: only {count} '{NOT_APPLE_LABEL}' images. "
+        print(f"  WARNING: only {count} '{reject_label}' images. "
               f"Aim for roughly 100 (one apple class has ~100) or the class will be unreliable.")
 
     return np.vstack([X, np.array(neg_X)]), np.concatenate([y, np.array(neg_y)])
 
 
-def report_not_apple_quality(pipeline: Pipeline, X: np.ndarray, y_encoded: np.ndarray,
-                             encoder: LabelEncoder) -> None:
-    """Cross-validated check of the apple / not-apple decision the app will make.
+def report_stage_accuracy(pipeline: Pipeline, X: np.ndarray, y_encoded: np.ndarray,
+                          encoder: LabelEncoder) -> None:
+    """Cross-validated accuracy, overall and per stage, of a model with these settings.
 
     The final model is fit on everything, so it cannot be scored on its own
-    training data. This 5-fold check uses the same rule as the app: reject when
-    P("Not Apple") >= NOT_APPLE_REJECT_PROBABILITY.
+    training data; this 5-fold check estimates how it does on unseen photos.
     """
     from sklearn.model_selection import StratifiedKFold, cross_val_predict
 
-    not_apple_index = list(encoder.classes_).index(NOT_APPLE_LABEL)
+    predicted = cross_val_predict(
+        pipeline, X, y_encoded,
+        cv=StratifiedKFold(n_splits=5, shuffle=True, random_state=RANDOM_STATE),
+    )
+    print(f"\n5-fold cross-validated accuracy: {(predicted == y_encoded).mean():.1%}")
+    for index, label in enumerate(encoder.classes_):
+        is_class = y_encoded == index
+        print(f"  {label:12s} recall {(predicted[is_class] == index).mean():.1%}  ({int(is_class.sum())} images)")
+
+
+def report_not_apple_quality(pipeline: Pipeline, X: np.ndarray, y_encoded: np.ndarray,
+                             encoder: LabelEncoder, reject_label: str = "Not Apple") -> None:
+    """Cross-validated check of the fruit / not-fruit decision the app will make.
+
+    The final model is fit on everything, so it cannot be scored on its own
+    training data. This 5-fold check uses the same rule as the app: reject when
+    P(reject_label) >= NOT_APPLE_REJECT_PROBABILITY.
+    """
+    from sklearn.model_selection import StratifiedKFold, cross_val_predict
+
+    not_apple_index = list(encoder.classes_).index(reject_label)
     is_negative = y_encoded == not_apple_index
     folds = min(5, int(is_negative.sum()), int((~is_negative).sum()))
     if folds < 2:
-        print("Too few samples for a cross-validated Not Apple check.")
+        print(f"Too few samples for a cross-validated {reject_label} check.")
         return
 
     probabilities = cross_val_predict(
@@ -322,11 +347,12 @@ def report_not_apple_quality(pipeline: Pipeline, X: np.ndarray, y_encoded: np.nd
 
     caught = rejected[is_negative].mean()
     wrongly_rejected = rejected[~is_negative].mean()
-    print(f"\n{folds}-fold cross-validated Not Apple check (app's rejection rule):")
-    print(f"  Non-apples correctly rejected : {caught:.1%}  ({int(rejected[is_negative].sum())}/{int(is_negative.sum())})")
-    print(f"  Real apples wrongly rejected  : {wrongly_rejected:.1%}  ({int(rejected[~is_negative].sum())}/{int((~is_negative).sum())})")
-    print("  Rule of thumb: keep wrongly-rejected apples under ~3%; if not, add more varied")
-    print("  Not Apple photos (especially ones that look like your apple photos).")
+    fruit = reject_label.removeprefix("Not ").lower()
+    print(f"\n{folds}-fold cross-validated {reject_label} check (app's rejection rule):")
+    print(f"  Non-{fruit}s correctly rejected : {caught:.1%}  ({int(rejected[is_negative].sum())}/{int(is_negative.sum())})")
+    print(f"  Real {fruit}s wrongly rejected  : {wrongly_rejected:.1%}  ({int(rejected[~is_negative].sum())}/{int((~is_negative).sum())})")
+    print(f"  Rule of thumb: keep wrongly-rejected {fruit}s under ~3%; if not, add more varied")
+    print(f"  {reject_label} photos (especially ones that look like your {fruit} photos).")
 
 
 # ---------------------------------------------------------------------------
@@ -335,21 +361,27 @@ def report_not_apple_quality(pipeline: Pipeline, X: np.ndarray, y_encoded: np.nd
 def main():
     parser = argparse.ArgumentParser(description="Train the final deployable SVM.")
     parser.add_argument(
+        "--fruit", choices=sorted(DATASET_DIRS), default="apple",
+        help="which fruit's model to train (default: apple)",
+    )
+    parser.add_argument(
         "--whole-images", action="store_true",
         help="train on whole photos instead of the detector's crops (the older behaviour)",
     )
     parser.add_argument(
-        "--output", type=Path, default=FINAL_MODEL_PATH,
-        help=f"where to save the model (default: {FINAL_MODEL_PATH.name} next to this script)",
+        "--output", type=Path, default=None,
+        help="where to save the model (default: the fruit's model file next to this script)",
     )
     args = parser.parse_args()
     use_crops = not args.whole_images
+    profile = get_profile(args.fruit)
+    output = args.output or profile.model_path
 
     source = "detector crops" if use_crops else "whole photos"
-    print(f"Loading FULL dataset as {source} (no train/test split - this is the final model)...")
-    X, y = load_dataset(DATASET_DIR, use_crops)
-    X, y = add_negatives(X, y, use_crops)
-    has_negatives = NOT_APPLE_LABEL in set(y)
+    print(f"Loading FULL {args.fruit} dataset as {source} (no train/test split - this is the final model)...")
+    X, y = load_dataset(DATASET_DIRS[args.fruit], use_crops, args.fruit)
+    X, y = add_negatives(X, y, profile.reject_label, use_crops, args.fruit)
+    has_negatives = profile.reject_label in set(y)
     print(f"\nTotal samples used for final training: {len(X)}\n")
 
     encoder = LabelEncoder()
@@ -366,14 +398,15 @@ def main():
         )),
     ])
 
+    report_stage_accuracy(pipeline, X, y_encoded, encoder)
     if has_negatives:
-        report_not_apple_quality(pipeline, X, y_encoded, encoder)
+        report_not_apple_quality(pipeline, X, y_encoded, encoder, profile.reject_label)
 
     print("\nTraining final SVM on 100% of the dataset...")
     pipeline.fit(X, y_encoded)
 
-    joblib.dump({"model": pipeline, "label_encoder": encoder}, args.output)
-    print(f"\nFinal deployable model saved to: {args.output}")
+    joblib.dump({"model": pipeline, "label_encoder": encoder}, output)
+    print(f"\nFinal deployable model saved to: {output}")
     print("This model has seen every image in the dataset and is ready for predict.py.")
 
 
