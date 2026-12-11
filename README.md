@@ -126,13 +126,14 @@ Bananas use their own model, `Model Training/svm_banana_model.pkl`. You only nee
        Overripe/
    ```
 
-3. From the repository root, run:
+3. Keep the apple dataset (`Apple Ripeness Levels Image Dataset/`) in place too: every second apple photo teaches the banana model that an apple is "Not Banana".
+4. From the repository root, run:
 
    ```bash
    python "Model Training/train_final_model.py" --fruit banana
    ```
 
-The dataset folder is ignored by Git. Trained on all 1,960 photos, the model labelled 81.7% of photos correctly in 5-fold cross-validation (Unripe 89.5%, Half-ripe 77.5%, Ripe 79.5%, Overripe 80.1%), and wrongly rejected 0.3% of real bananas as "Not Banana".
+The dataset folder is ignored by Git. Trained on all 1,960 photos, the model gave the right stage for about 80% of banana photos in 5-fold cross-validation (Unripe 89.5%, Half-ripe 77.9%, Ripe 78.4%, Overripe 77.9%). It rejected 98.6% of the "Not Banana" examples (leaves, apples, and the apple pieces banana mode cuts out) and wrongly rejected 0.4% of real bananas.
 
 The photos show five Indonesian banana varieties, one at a time, on a plain background. One variety, Ambon Lumut, stays green when ripe, so a green banana is not always unripe.
 

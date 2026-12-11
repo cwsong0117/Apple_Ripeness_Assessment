@@ -15,9 +15,25 @@ import numpy as np  # noqa: E402
 import module.fruits  # noqa: E402
 from module.classification import predict_ripeness  # noqa: E402
 from module.fruits import BANANA  # noqa: E402
+from module.Module1.live_camera import _NOT_APPLE, ApplePredictionProcessor  # noqa: E402
 from UI.image_pipeline import analyse_image, crop_apple, decode_image, detect_apples  # noqa: E402
 
 BANANA_DATASET = ROOT / "Banana Ripeness Dataset"
+APPLE_DATASET = ROOT / "Apple Ripeness Levels Image Dataset"
+
+# Apple photos the banana detectors box, which banana mode used to report as
+# bananas. All sit at odd positions in their sorted stage folder, so the banana
+# model never learns from them: train_final_model.py uses the even ones
+# (APPLE_NEGATIVE_STEP) as "Not Banana".
+APPLES_BOXED_IN_PHOTOS = ["20%/citra93.jpg", "20%/citra95.jpg", "80%/citra82.jpg"]
+APPLES_BOXED_LIVE = [
+    "100%/citra35.jpg", "100%/citra37.jpg", "100%/citra39.jpg", "60%/citra55.jpg",
+    "60%/citra57.jpg", "60%/citra59.jpg", "60%/citra60.jpg", "60%/citra62.jpg",
+    "60%/citra64.jpg", "60%/citra88.jpg", "80%/citra46.jpg", "80%/citra48.jpg",
+    "80%/citra5.jpg", "80%/citra51.jpg", "80%/citra59.jpg", "80%/citra99.jpg",
+    "Overripe/apple_overripe_002.jpeg", "Overripe/apple_overripe_034.png",
+    "Overripe/apple_overripe_088.png",
+]
 
 
 def first_photo(stage: str) -> Path:
@@ -88,6 +104,26 @@ class ClassificationTest(unittest.TestCase):
             for photo, a, b in zip(photos, level, diagonal) if a.label != b.label
         ]
         self.assertLessEqual(len(differ), 2, differ)
+
+    @unittest.skipUnless(APPLE_DATASET.is_dir(), "apple dataset not downloaded")
+    def test_apples_not_reported_as_bananas(self):
+        shown = []
+        for name in APPLES_BOXED_IN_PHOTOS:
+            cv2.setRNGSeed(0)
+            bananas = analyse_image((APPLE_DATASET / name).read_bytes(), fruit="banana").apples
+            shown += [f"photo {name}: {result.label}" for result in bananas]
+        for name in APPLES_BOXED_LIVE:
+            processor = ApplePredictionProcessor(BANANA)
+            cv2.setRNGSeed(0)
+            processor._run_detection(decode_image((APPLE_DATASET / name).read_bytes()))
+            outcomes = [track.recent[-1] for track in processor._tracks.values()]
+            shown += [
+                f"live {name}: {outcome[0]}"
+                for outcome in outcomes if outcome is not None and outcome is not _NOT_APPLE
+            ]
+        # These are every held-out apple a banana detector boxes, so this is
+        # 3 of 300 held-out apple photos (it was 22 before apples joined "Not Banana").
+        self.assertLessEqual(len(shown), 3, shown)
 
     def test_banana_model_classes(self):
         payload = joblib.load(BANANA.model_path)

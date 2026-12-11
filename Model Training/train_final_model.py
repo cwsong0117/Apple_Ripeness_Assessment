@@ -139,6 +139,12 @@ DATASET_DIRS = {
 # the accuracy figures reported from them are unchanged.
 NEGATIVES_DIR = OUTPUT_DIR / "not_apple_images"
 MIN_NEGATIVES_WARNING = 60
+
+# Apples shown in banana mode must come out "Not Banana", so the banana model
+# also learns from apple photos, cut out as the app cuts an apple. One photo in
+# APPLE_NEGATIVE_STEP of each stage is used (the even positions); the tests
+# check apples from the other positions (tests/test_classification.py).
+APPLE_NEGATIVE_STEP = 2
 NOT_APPLE_REJECT_PROBABILITY = 0.5  # same rule the app uses
 
 IMAGE_SIZE = (256, 256)
@@ -233,6 +239,25 @@ def detector_crop(path: Path, fruit: str = "apple") -> np.ndarray | None:
     return crop_detection(preprocessing, largest, fruit)
 
 
+def banana_mode_crops(path: Path) -> list[np.ndarray]:
+    """The crops banana mode cuts from a photo: the photo detector's largest, and the live camera's."""
+    from module.Module1.live_camera import ApplePredictionProcessor
+    from UI.image_pipeline import decode_image
+
+    crops = []
+    still = detector_crop(path, "banana")
+    if still is not None:
+        crops.append(still)
+    try:
+        frame = decode_image(path.read_bytes())
+    except Exception:
+        return crops
+    processor = ApplePredictionProcessor(get_profile("banana"))
+    return crops + [
+        processor._classification_crop(frame, box, rect) for box, rect in processor._detect(frame)
+    ]
+
+
 def crop_features(crop: np.ndarray) -> np.ndarray:
     """Features of a detector crop, computed exactly as module/classification.py does."""
     resized = cv2.resize(crop, IMAGE_SIZE, interpolation=cv2.INTER_AREA)
@@ -258,7 +283,12 @@ def _load_class_images(class_dir: Path, label: str, X: list, y: list,
                        use_crops: bool = True, fruit: str = "apple") -> int:
     """Extract features for every image in ``class_dir`` and append them with ``label``."""
     image_paths = [p for p in class_dir.iterdir() if p.suffix.lower() in VALID_EXTENSIONS]
+    return _load_images(image_paths, label, X, y, use_crops, fruit)
 
+
+def _load_images(image_paths: list[Path], label: str, X: list, y: list,
+                 use_crops: bool = True, fruit: str = "apple") -> int:
+    """Extract features for each image, cut out by ``fruit``'s detector, and append them with ``label``."""
     loaded = cropped = 0
     for img_path in image_paths:
         try:
@@ -299,6 +329,33 @@ def add_negatives(X: np.ndarray, y: np.ndarray, reject_label: str = "Not Apple",
         print(f"  WARNING: only {count} '{reject_label}' images. "
               f"Aim for roughly 100 (one apple class has ~100) or the class will be unreliable.")
 
+    return np.vstack([X, np.array(neg_X)]), np.concatenate([y, np.array(neg_y)])
+
+
+def add_apple_negatives(X: np.ndarray, y: np.ndarray, reject_label: str,
+                        use_crops: bool = True) -> tuple[np.ndarray, np.ndarray]:
+    """Append one apple photo in APPLE_NEGATIVE_STEP of each stage with ``reject_label``."""
+    photos = []
+    for stage_dir in sorted(d for d in DATASET_DIRS["apple"].iterdir() if d.is_dir()):
+        stage_photos = sorted(p for p in stage_dir.iterdir() if p.suffix.lower() in VALID_EXTENSIONS)
+        photos += stage_photos[::APPLE_NEGATIVE_STEP]
+
+    print(f"Apple photos (1 in {APPLE_NEGATIVE_STEP} of each stage) as '{reject_label}':")
+    neg_X, neg_y = [], []
+    _load_images(photos, reject_label, neg_X, neg_y, use_crops, fruit="apple")
+    if use_crops:
+        # Banana mode boxes a slice or the yellow band of some apples, which a
+        # whole-apple crop does not teach the model to reject.
+        added = 0
+        for path in photos:
+            for crop in banana_mode_crops(path):
+                try:
+                    neg_X.append(crop_features(crop))
+                except Exception:
+                    continue
+                neg_y.append(reject_label)
+                added += 1
+        print(f"  plus {added} crops banana mode cuts from them (photo and live camera)")
     return np.vstack([X, np.array(neg_X)]), np.concatenate([y, np.array(neg_y)])
 
 
@@ -381,6 +438,8 @@ def main():
     print(f"Loading FULL {args.fruit} dataset as {source} (no train/test split - this is the final model)...")
     X, y = load_dataset(DATASET_DIRS[args.fruit], use_crops, args.fruit)
     X, y = add_negatives(X, y, profile.reject_label, use_crops, args.fruit)
+    if args.fruit == "banana":
+        X, y = add_apple_negatives(X, y, profile.reject_label, use_crops)
     has_negatives = profile.reject_label in set(y)
     print(f"\nTotal samples used for final training: {len(X)}\n")
 
