@@ -6,6 +6,7 @@ import threading  # Runs model inference without blocking the camera preview.
 import time  # Supplies a monotonic clock for inference scheduling.
 from collections import Counter, deque  # Votes on labels and stores short histories.
 from dataclasses import dataclass  # Generates the prediction record's boilerplate.
+from functools import partial  # Builds a processor factory for the picked fruit.
 
 import av  # Converts between WebRTC video frames and NumPy image arrays.
 import cv2  # OpenCV detects regions and draws the live visual overlay.
@@ -16,13 +17,12 @@ from aiortc.codecs import vpx as aiortc_vpx  # Configures VP8/VP9 video bitrate.
 from streamlit_webrtc import WebRtcMode, webrtc_streamer  # Runs browser WebRTC video.
 
 from module.classification import predict_ripeness  # Calls the trained ripeness model.
-from module.object_detection import (  # Shared apple-shape test and stick/leaf trimming.
+from module.fruits import APPLE, FruitProfile, get_profile  # What differs per fruit.
+from module.object_detection import (  # Shape metrics and stick/leaf trimming.
     MIN_COMPONENT_FRACTION,
     compute_shape_metrics,
-    is_apple_shape,
     trim_thin_attachments,
 )
-from module.Module1.preprocessing import create_apple_candidate_mask  # Finds apple colours.
 
 
 # ============================================================
@@ -187,9 +187,10 @@ class ApplePredictionProcessor:
     since ``recv`` would otherwise stall for the full inference duration.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, profile: FruitProfile = APPLE) -> None:
         """Initialize inference timing, tracking state, and result delivery."""
 
+        self._profile = profile
         self._busy = False
         self._last_predict_time = 0.0
         self._state_lock = threading.Lock()
@@ -223,7 +224,7 @@ class ApplePredictionProcessor:
 
         try:
             smoothed = cv2.medianBlur(detection_frame, 5)
-            colour_mask = create_apple_candidate_mask(smoothed)
+            colour_mask = self._profile.candidate_mask(smoothed)
         except (ValueError, cv2.error):
             return []
 
@@ -261,18 +262,14 @@ class ApplePredictionProcessor:
                 # furniture and narrow background regions. Live video keeps
                 # slightly stricter solidity/extent limits than still images.
                 metrics = compute_shape_metrics(contour)
-                if is_apple_shape(
-                    metrics,
-                    min_solidity=0.72,
-                    min_circularity=0.25,
-                    min_extent=0.48,
-                ):
+                if self._profile.is_live_shape(metrics):
                     candidates.append(
-                        (metrics["circularity"], area, cv2.boundingRect(contour))
+                        (metrics[self._profile.live_rank_metric], area, cv2.boundingRect(contour))
                     )
 
-        # Both masks usually find the same apple. Keep the roundest box for each
-        # object: an apple alone is rounder than apple+palm or apple+leaves.
+        # Both masks usually find the same fruit. Keep the best-shaped box for
+        # each object (the roundest apple, the most solid banana): a fruit
+        # alone scores higher than fruit+palm or fruit+leaves.
         candidates.sort(key=lambda item: item[0], reverse=True)
         kept: list[tuple[float, tuple[int, int, int, int]]] = []
         for _, area, box in candidates:
@@ -324,7 +321,7 @@ class ApplePredictionProcessor:
         # Cheap HSV colour-candidate check first (FR-LC-14): avoids running the
         # full GrabCut + feature-extraction pipeline on frames with no apple.
         try:
-            candidate_mask = create_apple_candidate_mask(roi)
+            candidate_mask = self._profile.candidate_mask(roi)
         except (ValueError, cv2.error):
             return None
 
@@ -336,7 +333,7 @@ class ApplePredictionProcessor:
             # Use the same GrabCut preprocessing used during model training.
             # Detection is now limited to a few stable boxes, so this accuracy
             # improvement does not block the preview thread.
-            outcome = predict_ripeness(roi)
+            outcome = predict_ripeness(roi, fruit=self._profile.key)
         except (FileNotFoundError, ValueError, OSError, RuntimeError):
             return None
 
@@ -516,7 +513,7 @@ class ApplePredictionProcessor:
 
         if majority_count < 2:
             return ApplePrediction(
-                track.id, track.bbox, "analyzing", "Identifying... hold the apple steady.",
+                track.id, track.bbox, "analyzing", f"Identifying... hold the {self._profile.name.lower()} steady.",
             )
 
         confidences = [conf for label, conf in valid if label == majority_label]
@@ -553,7 +550,7 @@ class ApplePredictionProcessor:
 
         if not predictions:
             cv2.putText(
-                img, "No apples detected.", (12, line_height),
+                img, f"No {self._profile.name.lower()}s detected.", (12, line_height),
                 cv2.FONT_HERSHEY_SIMPLEX, font_scale, (0, 165, 255),
                 thickness, cv2.LINE_AA,
             )
@@ -622,7 +619,8 @@ class ApplePredictionProcessor:
 # Streamlit entry point
 # ============================================================
 
-def live_camera_classification() -> None:
+def live_camera_classification(fruit: str = "apple") -> None:
+    profile = get_profile(fruit)
 
     playing_state_key = "apple_live_camera_requested"
     if playing_state_key not in st.session_state:
@@ -660,11 +658,13 @@ def live_camera_classification() -> None:
     # The container key gives the stylesheet a hook for framing the preview.
     with st.container(key="live-camera-stage"):
         ctx = webrtc_streamer(
-            key="apple-live-camera",
+            # One streamer per fruit, so switching fruit starts a processor
+            # for that fruit instead of keeping the old one.
+            key=f"{fruit}-live-camera",
             mode=WebRtcMode.SENDRECV,
             desired_playing_state=st.session_state[playing_state_key],
             rtc_configuration=_get_rtc_configuration(),
-            video_processor_factory=ApplePredictionProcessor,
+            video_processor_factory=partial(ApplePredictionProcessor, profile),
             media_stream_constraints={
                 "video": {
                     # Ask for HD, but as a preference rather than a requirement.
@@ -724,9 +724,9 @@ def live_camera_classification() -> None:
 
         with result_placeholder.container():
             if not results:
-                st.info("No apple detected")
+                st.info(f"No {profile.name.lower()} detected")
             for pred in results:
                 if pred.status == "confirmed":
-                    st.success(f"Apple {pred.track_id}: **{pred.label}** — {pred.confidence:.0%}")
+                    st.success(f"{profile.name} {pred.track_id}: **{pred.label}** — {pred.confidence:.0%}")
                 else:
-                    st.warning(f"Apple {pred.track_id}: {pred.message}")
+                    st.warning(f"{profile.name} {pred.track_id}: {pred.message}")
