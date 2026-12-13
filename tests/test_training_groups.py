@@ -1,12 +1,18 @@
-"""The training script's near-copy grouping and copy removal."""
+"""The training script's near-copy grouping, copy removal and honest scoring."""
+import contextlib
 import importlib.util
+import io
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 
 import cv2
 import numpy as np
+from sklearn.pipeline import Pipeline
+from sklearn.preprocessing import StandardScaler
+from sklearn.svm import SVC
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -58,6 +64,53 @@ class FirstFilePerGroupTest(unittest.TestCase):
             [a, a, b, c, d], np.array([0, 0, 0, 1, 0]), np.array(["x", "x", "x", "y", "z"])
         )
         self.assertEqual(mask.tolist(), [True, True, False, True, True])
+
+
+class TrainingGroupsTest(unittest.TestCase):
+    def test_each_extra_photo_is_a_group_of_its_own(self):
+        image = smooth_image(1)
+        with tempfile.TemporaryDirectory() as folder:
+            paths = [Path(folder) / f"{name}.png" for name in ("original", "rotated", "extra1", "extra2")]
+            for path, picture in zip(paths, (image, np.rot90(image), image, image)):
+                cv2.imwrite(str(path), np.ascontiguousarray(picture))
+            original, rotated, extra1, extra2 = paths
+
+            groups = TRAIN.training_groups(
+                [original, rotated, extra1, extra2, extra1], np.array([False, False, True, True, True])
+            )
+
+        self.assertEqual(groups[0], groups[1])  # copies among the dataset photos still join
+        self.assertEqual(groups[2], groups[4])  # every crop of one extra photo stays together
+        self.assertEqual(len({groups[0], groups[2], groups[3]}), 3)  # extras look alike, yet stay apart
+
+
+class HonestScoreTest(unittest.TestCase):
+    def test_stage_scores_average_over_stages_and_count_near_misses(self):
+        scores = TRAIN.stage_scores(np.array(["A", "A", "B", "C"]), np.array(["A", "B", "B", "A"]), ("A", "B", "C"))
+        self.assertAlmostEqual(scores["A"], 0.5)
+        self.assertAlmostEqual(scores["B"], 1.0)
+        self.assertAlmostEqual(scores["C"], 0.0)
+        self.assertAlmostEqual(scores["mean"], 0.5)
+        self.assertAlmostEqual(scores["within_one"], 2 / 3)
+
+    def test_report_honest_accuracy_scores_original_and_extra_photos_apart(self):
+        # Stage names whose alphabetical order differs from the ripeness order.
+        centres = {"Unripe": (0, 0), "Ripe": (10, 0), "Overripe": (20, 0), "Not Fruit": (0, 10)}
+        y = np.repeat(list(centres), 20)
+        X = np.array([centres[label] for label in y]) + np.random.default_rng(0).normal(0, 0.1, (len(y), 2))
+        is_extra = np.isin(np.arange(len(y)), [0, 1, 2, 20, 21, 22])  # three Unripe and three Ripe
+        pipeline = Pipeline([("scaler", StandardScaler()), ("svm", SVC(probability=True, random_state=0))])
+        profile = SimpleNamespace(stages=("Unripe", "Ripe", "Overripe"), reject_label="Not Fruit")
+
+        with contextlib.redirect_stdout(io.StringIO()):
+            scores = TRAIN.report_honest_accuracy(pipeline, X, y, np.arange(len(y)), is_extra, profile, seeds=2)
+            plain = TRAIN.report_honest_accuracy(
+                pipeline, X, y, np.arange(len(y)), np.zeros(len(y), bool), profile, seeds=1
+            )
+
+        self.assertEqual(scores, {"original_mean": 1.0, "extra_mean": 1.0})
+        self.assertEqual(plain["original_mean"], 1.0)
+        self.assertTrue(np.isnan(plain["extra_mean"]))
 
 
 if __name__ == "__main__":

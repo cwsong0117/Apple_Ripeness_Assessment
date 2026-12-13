@@ -15,9 +15,10 @@ Why this is separate from SVM.py:
     from every image you have. This is standard practice once you're done
     comparing/justifying model choice and are ready to ship.
 
-    This script does NOT report a test accuracy, because it has no held-out
-    test set left - that's expected and correct. Your reported accuracy
-    figures should come from SVM.py's evaluation runs, not from this script.
+    Before the final fit it prints an honest cross-validated score of a model
+    with these settings: copies of one photo (saved again rotated or mirrored)
+    count once and stay on one side of every split, and each ripeness stage
+    counts the same in the mean.
 
 What the model is trained on:
     By default each training photo is first run through the app's own detector
@@ -130,6 +131,11 @@ DATASET_DIRS = {
     "apple": REPO_ROOT / "Apple Ripeness Levels Image Dataset",
     "banana": REPO_ROOT / "Banana Ripeness Dataset",
 }
+
+# Extra photos for a fruit, in the same stage sub-folders as its dataset: apples
+# cut out of public orchard photos by make_extra_apple_photos.py and checked by
+# hand (credits in the folder's SOURCES.md). Each one is a different apple.
+EXTRA_DIRS = {"apple": REPO_ROOT / "Apple Ripeness Extra Photos"}
 
 # OPTIONAL reject class ("Not Apple", "Not Banana": the fruit profile's
 # reject_label). Put photos of things the detector must NOT report as fruit
@@ -331,31 +337,49 @@ def first_file_per_group(sources: list[Path], groups: np.ndarray, labels: np.nda
     ], dtype=bool)
 
 
+def training_groups(sources: list[Path], is_extra: np.ndarray) -> np.ndarray:
+    """A group id per sample: near-copy groups for the dataset and reject photos, one per extra photo.
+
+    The extra photos are different apples by construction, and apples cut out
+    onto white look alike to the near-copy hash, which would link them to each
+    other and to dataset photos.
+    """
+    groups = np.empty(len(sources), dtype=np.int64)
+    base = [source for source, extra in zip(sources, is_extra) if not extra]
+    groups[~is_extra] = near_copy_groups(base) if base else []
+    offset = int(groups[~is_extra].max()) + 1 if base else 0
+    extras = list(dict.fromkeys(source for source, extra in zip(sources, is_extra) if extra))
+    extra_group = {source: offset + index for index, source in enumerate(extras)}
+    groups[is_extra] = [extra_group[source] for source, extra in zip(sources, is_extra) if extra]
+    return groups
+
+
 def load_dataset(dataset_dir: Path, use_crops: bool = True,
-                 fruit: str = "apple") -> tuple[np.ndarray, np.ndarray]:
+                 fruit: str = "apple") -> tuple[np.ndarray, np.ndarray, list[Path]]:
+    """Features, labels and each sample's source file, for the photos in each class folder."""
     if not dataset_dir.exists():
         raise FileNotFoundError(f"Dataset directory not found: {dataset_dir}")
 
     class_dirs = sorted([d for d in dataset_dir.iterdir() if d.is_dir()])
     print(f"Found {len(class_dirs)} classes: {[d.name for d in class_dirs]}")
 
-    X, y = [], []
+    X, y, sources = [], [], []
     for class_dir in class_dirs:
-        _load_class_images(class_dir, class_dir.name, X, y, use_crops, fruit)
+        _load_class_images(class_dir, class_dir.name, X, y, sources, use_crops, fruit)
 
-    return np.array(X), np.array(y)
+    return np.array(X), np.array(y), sources
 
 
-def _load_class_images(class_dir: Path, label: str, X: list, y: list,
+def _load_class_images(class_dir: Path, label: str, X: list, y: list, sources: list,
                        use_crops: bool = True, fruit: str = "apple") -> int:
     """Extract features for every image in ``class_dir`` and append them with ``label``."""
-    image_paths = [p for p in class_dir.iterdir() if p.suffix.lower() in VALID_EXTENSIONS]
-    return _load_images(image_paths, label, X, y, use_crops, fruit)
+    image_paths = sorted(p for p in class_dir.iterdir() if p.suffix.lower() in VALID_EXTENSIONS)
+    return _load_images(image_paths, label, X, y, sources, use_crops, fruit)
 
 
-def _load_images(image_paths: list[Path], label: str, X: list, y: list,
+def _load_images(image_paths: list[Path], label: str, X: list, y: list, sources: list,
                  use_crops: bool = True, fruit: str = "apple") -> int:
-    """Extract features for each image, cut out by ``fruit``'s detector, and append them with ``label``."""
+    """Extract features for each image, cut out by ``fruit``'s detector; append them with ``label`` and the path."""
     loaded = cropped = 0
     for img_path in image_paths:
         try:
@@ -372,6 +396,7 @@ def _load_images(image_paths: list[Path], label: str, X: list, y: list,
             continue
         X.append(features)
         y.append(label)
+        sources.append(img_path)
         loaded += 1
 
     detail = f" ({cropped} detector crops, {loaded - cropped} whole photos)" if use_crops else ""
@@ -379,37 +404,40 @@ def _load_images(image_paths: list[Path], label: str, X: list, y: list,
     return loaded
 
 
-def add_negatives(X: np.ndarray, y: np.ndarray, reject_label: str = "Not Apple",
-                  use_crops: bool = True, fruit: str = "apple") -> tuple[np.ndarray, np.ndarray]:
+def add_negatives(X: np.ndarray, y: np.ndarray, sources: list[Path], reject_label: str = "Not Apple",
+                  use_crops: bool = True, fruit: str = "apple") -> tuple[np.ndarray, np.ndarray, list[Path]]:
     """Append the optional reject-class images, if the folder has any."""
     if not NEGATIVES_DIR.exists():
         print(f"No '{reject_label}' folder ({NEGATIVES_DIR.name}) - training ripeness classes only.")
-        return X, y
+        return X, y, sources
 
-    neg_X, neg_y = [], []
-    count = _load_class_images(NEGATIVES_DIR, reject_label, neg_X, neg_y, use_crops, fruit)
+    neg_X, neg_y, neg_sources = [], [], []
+    count = _load_class_images(NEGATIVES_DIR, reject_label, neg_X, neg_y, neg_sources, use_crops, fruit)
     if count == 0:
         print(f"'{NEGATIVES_DIR.name}' has no usable images - training ripeness classes only.")
-        return X, y
+        return X, y, sources
 
     if count < MIN_NEGATIVES_WARNING:
         print(f"  WARNING: only {count} '{reject_label}' images. "
               f"Aim for roughly 100 (one apple class has ~100) or the class will be unreliable.")
 
-    return np.vstack([X, np.array(neg_X)]), np.concatenate([y, np.array(neg_y)])
+    return np.vstack([X, np.array(neg_X)]), np.concatenate([y, np.array(neg_y)]), sources + neg_sources
 
 
-def add_apple_negatives(X: np.ndarray, y: np.ndarray, reject_label: str,
-                        use_crops: bool = True) -> tuple[np.ndarray, np.ndarray]:
-    """Append one apple photo in APPLE_NEGATIVE_STEP of each stage with ``reject_label``."""
+def add_apple_negatives(X: np.ndarray, y: np.ndarray, sources: list[Path], reject_label: str,
+                        use_crops: bool = True) -> tuple[np.ndarray, np.ndarray, list[Path]]:
+    """Append one apple photo in APPLE_NEGATIVE_STEP of each stage with ``reject_label``.
+
+    Each extra crop banana mode cuts from a photo carries that photo's path.
+    """
     photos = []
     for stage_dir in sorted(d for d in DATASET_DIRS["apple"].iterdir() if d.is_dir()):
         stage_photos = sorted(p for p in stage_dir.iterdir() if p.suffix.lower() in VALID_EXTENSIONS)
         photos += stage_photos[::APPLE_NEGATIVE_STEP]
 
     print(f"Apple photos (1 in {APPLE_NEGATIVE_STEP} of each stage) as '{reject_label}':")
-    neg_X, neg_y = [], []
-    _load_images(photos, reject_label, neg_X, neg_y, use_crops, fruit="apple")
+    neg_X, neg_y, neg_sources = [], [], []
+    _load_images(photos, reject_label, neg_X, neg_y, neg_sources, use_crops, fruit="apple")
     if use_crops:
         # Banana mode boxes a slice or the yellow band of some apples, which a
         # whole-apple crop does not teach the model to reject.
@@ -421,62 +449,100 @@ def add_apple_negatives(X: np.ndarray, y: np.ndarray, reject_label: str,
                 except Exception:
                     continue
                 neg_y.append(reject_label)
+                neg_sources.append(path)
                 added += 1
         print(f"  plus {added} crops banana mode cuts from them (photo and live camera)")
-    return np.vstack([X, np.array(neg_X)]), np.concatenate([y, np.array(neg_y)])
+    return np.vstack([X, np.array(neg_X)]), np.concatenate([y, np.array(neg_y)]), sources + neg_sources
 
 
-def report_stage_accuracy(pipeline: Pipeline, X: np.ndarray, y_encoded: np.ndarray,
-                          encoder: LabelEncoder) -> None:
-    """Cross-validated accuracy, overall and per stage, of a model with these settings.
+def stage_scores(true: np.ndarray, predicted: np.ndarray, stages: tuple[str, ...]) -> dict[str, float]:
+    """Accuracy of each stage present in ``true``, their mean, and the mean share at most one stage off.
+
+    Every stage weighs the same in "mean" and "within_one", however many photos
+    it has, so a large stage cannot hide a weak one.
+    """
+    position = {stage: index for index, stage in enumerate(stages)}
+    scores: dict[str, float] = {}
+    near = []
+    for stage in stages:
+        is_stage = true == stage
+        if is_stage.any():
+            scores[stage] = float(np.mean(predicted[is_stage] == stage))
+            near.append(np.mean([abs(position.get(guess, np.inf) - position[stage]) <= 1
+                                 for guess in predicted[is_stage]]))
+    present = [scores[stage] for stage in stages if stage in scores]
+    scores["mean"] = float(np.mean(present)) if present else float("nan")
+    scores["within_one"] = float(np.mean(near)) if near else float("nan")
+    return scores
+
+
+def report_honest_accuracy(pipeline: Pipeline, X: np.ndarray, y: np.ndarray, groups: np.ndarray,
+                           is_extra: np.ndarray, profile, seeds: int = 5) -> dict[str, float]:
+    """Print a cross-validated score of a model with these settings, judged by the app's rules.
 
     The final model is fit on everything, so it cannot be scored on its own
-    training data; this 5-fold check estimates how it does on unseen photos.
+    training data. Here a clone is fit on four fifths and scored on the rest,
+    five times; samples of one group (copies of one photo) stay on the same
+    side, and each seed shuffles the folds differently. As in the app, the
+    stage is the most likely ripeness class, and a photo is rejected when
+    P(reject_label) >= NOT_APPLE_REJECT_PROBABILITY. Returns the mean stage
+    accuracy of the original and of the extra photos (nan without extras).
     """
-    from sklearn.model_selection import StratifiedKFold, cross_val_predict
+    from sklearn.base import clone
+    from sklearn.model_selection import StratifiedGroupKFold
 
-    predicted = cross_val_predict(
-        pipeline, X, y_encoded,
-        cv=StratifiedKFold(n_splits=5, shuffle=True, random_state=RANDOM_STATE),
-    )
-    print(f"\n5-fold cross-validated accuracy: {(predicted == y_encoded).mean():.1%}")
-    for index, label in enumerate(encoder.classes_):
-        is_class = y_encoded == index
-        print(f"  {label:12s} recall {(predicted[is_class] == index).mean():.1%}  ({int(is_class.sum())} images)")
+    stages, reject_label = tuple(profile.stages), profile.reject_label
+    is_fruit = np.isin(y, stages)
+    subsets = {"All photos": is_fruit}
+    if is_extra.any():
+        subsets.update({"Original photos": is_fruit & ~is_extra, "Extra photos": is_fruit & is_extra})
 
+    results = {name: [] for name in subsets}
+    caught, wrongly_rejected = [], []
+    for seed in range(seeds):
+        predicted = np.empty(len(y), dtype=object)
+        rejected = np.zeros(len(y), dtype=bool)
+        for train, test in StratifiedGroupKFold(n_splits=5, shuffle=True, random_state=seed).split(X, y, groups):
+            model = clone(pipeline).fit(X[train], y[train])
+            classes = list(model.classes_)
+            probabilities = model.predict_proba(X[test])
+            stage_columns = [classes.index(stage) for stage in stages if stage in classes]
+            best = probabilities[:, stage_columns].argmax(axis=1)
+            predicted[test] = [classes[stage_columns[column]] for column in best]
+            if reject_label in classes:
+                rejected[test] = probabilities[:, classes.index(reject_label)] >= NOT_APPLE_REJECT_PROBABILITY
+        for name, mask in subsets.items():
+            results[name].append(stage_scores(y[mask], predicted[mask], stages))
+        if (~is_fruit).any():
+            caught.append(rejected[~is_fruit].mean())
+        wrongly_rejected.append(rejected[is_fruit].mean())
 
-def report_not_apple_quality(pipeline: Pipeline, X: np.ndarray, y_encoded: np.ndarray,
-                             encoder: LabelEncoder, reject_label: str = "Not Apple") -> None:
-    """Cross-validated check of the fruit / not-fruit decision the app will make.
+    def spread(values: list[float]) -> str:
+        return f"{np.mean(values):.1%} ({min(values):.0%}-{max(values):.0%} over {seeds} seeds)"
 
-    The final model is fit on everything, so it cannot be scored on its own
-    training data. This 5-fold check uses the same rule as the app: reject when
-    P(reject_label) >= NOT_APPLE_REJECT_PROBABILITY.
-    """
-    from sklearn.model_selection import StratifiedKFold, cross_val_predict
+    print(f"\nHonest check: 5 folds, shuffled {seeds} ways; copies of a photo stay in one fold; "
+          f"every stage weighs the same.")
+    for name, runs in results.items():
+        mask = subsets[name]
+        print(f"  {name}:")
+        for stage in stages:
+            if stage in runs[0]:
+                print(f"    {stage:10s} {spread([run[stage] for run in runs])}  ({int((y[mask] == stage).sum())} photos)")
+        print(f"    Mean of the stages     {spread([run['mean'] for run in runs])}")
+        print(f"    At most one stage off  {spread([run['within_one'] for run in runs])}")
+    if caught:
+        fruit = reject_label.removeprefix("Not ").lower()
+        print(f"  {reject_label} check (the app's rule: reject when P >= {NOT_APPLE_REJECT_PROBABILITY}):")
+        print(f"    {reject_label} photos correctly rejected  {spread(caught)}")
+        print(f"    Real {fruit}s wrongly rejected        {spread(wrongly_rejected)}")
 
-    not_apple_index = list(encoder.classes_).index(reject_label)
-    is_negative = y_encoded == not_apple_index
-    folds = min(5, int(is_negative.sum()), int((~is_negative).sum()))
-    if folds < 2:
-        print(f"Too few samples for a cross-validated {reject_label} check.")
-        return
+    def mean_of(name: str) -> float:
+        return float(np.mean([run["mean"] for run in results[name]])) if name in results else float("nan")
 
-    probabilities = cross_val_predict(
-        pipeline, X, y_encoded,
-        cv=StratifiedKFold(n_splits=folds, shuffle=True, random_state=RANDOM_STATE),
-        method="predict_proba",
-    )
-    rejected = probabilities[:, not_apple_index] >= NOT_APPLE_REJECT_PROBABILITY
-
-    caught = rejected[is_negative].mean()
-    wrongly_rejected = rejected[~is_negative].mean()
-    fruit = reject_label.removeprefix("Not ").lower()
-    print(f"\n{folds}-fold cross-validated {reject_label} check (app's rejection rule):")
-    print(f"  Non-{fruit}s correctly rejected : {caught:.1%}  ({int(rejected[is_negative].sum())}/{int(is_negative.sum())})")
-    print(f"  Real {fruit}s wrongly rejected  : {wrongly_rejected:.1%}  ({int(rejected[~is_negative].sum())}/{int((~is_negative).sum())})")
-    print(f"  Rule of thumb: keep wrongly-rejected {fruit}s under ~3%; if not, add more varied")
-    print(f"  {reject_label} photos (especially ones that look like your {fruit} photos).")
+    return {
+        "original_mean": mean_of("Original photos" if is_extra.any() else "All photos"),
+        "extra_mean": mean_of("Extra photos"),
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -503,15 +569,30 @@ def main():
 
     source = "detector crops" if use_crops else "whole photos"
     print(f"Loading FULL {args.fruit} dataset as {source} (no train/test split - this is the final model)...")
-    X, y = load_dataset(DATASET_DIRS[args.fruit], use_crops, args.fruit)
-    X, y = add_negatives(X, y, profile.reject_label, use_crops, args.fruit)
+    X, y, sources = load_dataset(DATASET_DIRS[args.fruit], use_crops, args.fruit)
+    is_extra = np.zeros(len(y), dtype=bool)
+    extra_dir = EXTRA_DIRS.get(args.fruit)
+    if extra_dir is not None and extra_dir.exists():
+        print(f"\nLoading the extra photos in '{extra_dir.name}'...")
+        extra_X, extra_y, extra_sources = load_dataset(extra_dir, use_crops, args.fruit)
+        if len(extra_y):
+            X, y, sources = np.vstack([X, extra_X]), np.concatenate([y, extra_y]), sources + extra_sources
+            is_extra = np.concatenate([is_extra, np.ones(len(extra_y), dtype=bool)])
+    X, y, sources = add_negatives(X, y, sources, profile.reject_label, use_crops, args.fruit)
     if args.fruit == "banana":
-        X, y = add_apple_negatives(X, y, profile.reject_label, use_crops)
-    has_negatives = profile.reject_label in set(y)
-    print(f"\nTotal samples used for final training: {len(X)}\n")
+        X, y, sources = add_apple_negatives(X, y, sources, profile.reject_label, use_crops)
+    is_extra = np.concatenate([is_extra, np.zeros(len(y) - len(is_extra), dtype=bool)])
 
-    encoder = LabelEncoder()
-    y_encoded = encoder.fit_transform(y)
+    # Copies of one photo count once: keep the first file of each group and label.
+    groups = training_groups(sources, is_extra)
+    keep = first_file_per_group(sources, groups, y)
+    print("\nPhotos kept, and copies dropped (the same photo saved again rotated or mirrored):")
+    for label in sorted(set(y)):
+        kept = {source for source, k, l in zip(sources, keep, y) if k and l == label}
+        dropped = {source for source, k, l in zip(sources, keep, y) if not k and l == label}
+        print(f"  {label:12s} {len(kept):4d} kept, {len(dropped):4d} dropped")
+    X, y, groups, is_extra = X[keep], y[keep], groups[keep], is_extra[keep]
+    print(f"\nTotal samples used for final training: {len(X)}")
 
     pipeline = Pipeline([
         ("scaler", StandardScaler()),
@@ -524,11 +605,11 @@ def main():
         )),
     ])
 
-    report_stage_accuracy(pipeline, X, y_encoded, encoder)
-    if has_negatives:
-        report_not_apple_quality(pipeline, X, y_encoded, encoder, profile.reject_label)
+    report_honest_accuracy(pipeline, X, y, groups, is_extra, profile)
 
-    print("\nTraining final SVM on 100% of the dataset...")
+    encoder = LabelEncoder()
+    y_encoded = encoder.fit_transform(y)
+    print("\nTraining final SVM on every photo (copies counted once)...")
     pipeline.fit(X, y_encoded)
 
     joblib.dump({"model": pipeline, "label_encoder": encoder}, output)
