@@ -4,3 +4,5 @@ __pycache__/
 .pytest_cache/
 Banana Ripeness Dataset/
 Banana Ripeness Dataset.zip
+# Candidate photos waiting for a person's check (Model Training/make_extra_apple_photos.py)
+new_apple_photos/
