@@ -43,7 +43,8 @@ MIN_ROUNDNESS = 0.65  # outline area / its enclosing circle: a half-hidden apple
 EDGE = 2  # px: an apple closer than this to the photo's edge is cut off
 FILL = 0.92  # the apple's longest side as a share of the square cut-out
 NEIGHBOUR_GAP = 3  # photos numbered this close together may show the same apple
-PHOTO_COPY_BITS = 5  # whole photos this alike (of 64 bits) are one photo saved twice, or the next frame
+# Whole photos this alike (5 of 8x8 = 64 bits) are one photo saved twice, or the next frame.
+PHOTO_COPY_SIZE, PHOTO_COPY_BITS = 8, 5
 CANDIDATES = {"40%": 70, "60%": 60, "80%": 60, "100%": 25}
 FOLDERS = ("20%", "40%", "60%", "80%", "100%", "reject")
 SHEET_TILE, SHEET_COLUMNS = 110, 10
@@ -212,7 +213,8 @@ def main() -> None:
     # Neighbouring photos, and photos saved twice under other numbers, often show the same apples.
     stems = [Path(entry["filename"]).stem for _, entry in photos]
     copies = _trainer().near_copy_groups(
-        [dataset / split / entry["filename"] for split, entry in photos], max_bits=PHOTO_COPY_BITS
+        [dataset / split / entry["filename"] for split, entry in photos],
+        max_bits=PHOTO_COPY_BITS, size=PHOTO_COPY_SIZE,
     )
 
     apples = []  # (size, photo stem, stage, cut-out) per usable apple

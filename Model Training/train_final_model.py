@@ -274,14 +274,17 @@ def crop_features(crop: np.ndarray) -> np.ndarray:
 # Near-copies: one photo saved again rotated or mirrored
 # ---------------------------------------------------------------------------
 # Copies must count once and stay on one side of a train/test split, or the
-# score mostly tests photos the model has already seen. Matching looser than
-# 2 of 64 bits starts linking different apples.
-NEAR_COPY_BITS = 2
+# score mostly tests photos the model has already seen. The fingerprint is
+# 16x16 (256 bits): an 8x8 one of fruit on a plain backdrop is mostly the
+# backdrop, and at 2 of 64 bits it linked 318 different bananas and 2 apples.
+# Past 8 bits, different bananas start to match.
+NEAR_COPY_SIZE = 16
+NEAR_COPY_BITS = 8
 _POPCOUNT = np.array([bin(value).count("1") for value in range(256)], dtype=np.uint8)
 
 
-def _dihedral_hashes(path: Path) -> np.ndarray | None:
-    """The photo's 64-bit dHash in each of its 8 rotations and mirrors, 8 packed bytes each."""
+def _dihedral_hashes(path: Path, size: int = NEAR_COPY_SIZE) -> np.ndarray | None:
+    """The photo's size x size dHash in each of its 8 rotations and mirrors, as packed bytes."""
     try:
         gray = cv2.imdecode(np.frombuffer(path.read_bytes(), np.uint8), cv2.IMREAD_GRAYSCALE)
     except (OSError, cv2.error):
@@ -292,19 +295,20 @@ def _dihedral_hashes(path: Path) -> np.ndarray | None:
     for turns in range(4):
         rotated = np.rot90(gray, turns)
         for variant in (rotated, np.fliplr(rotated)):
-            small = cv2.resize(variant, (9, 8), interpolation=cv2.INTER_AREA).astype(np.int16)
+            small = cv2.resize(variant, (size + 1, size), interpolation=cv2.INTER_AREA).astype(np.int16)
             hashes.append(np.packbits(small[:, 1:] > small[:, :-1]))
     return np.array(hashes)
 
 
-def near_copy_groups(sources: list[Path], max_bits: int = NEAR_COPY_BITS) -> np.ndarray:
-    """A group id per entry: rotated or mirrored copies within ``max_bits`` of 64 share one.
+def near_copy_groups(sources: list[Path], max_bits: int = NEAR_COPY_BITS,
+                     size: int = NEAR_COPY_SIZE) -> np.ndarray:
+    """A group id per entry: rotated or mirrored copies within ``max_bits`` of ``size * size`` share one.
 
     Groups are chained, so a copy of a copy joins too. Repeated paths share an
     id, and a file that cannot be read gets a group of its own.
     """
     files = list(dict.fromkeys(sources))
-    hashes = [_dihedral_hashes(path) for path in files]
+    hashes = [_dihedral_hashes(path, size) for path in files]
     readable = [i for i, packed in enumerate(hashes) if packed is not None]
     parent = list(range(len(files)))
 
@@ -315,7 +319,7 @@ def near_copy_groups(sources: list[Path], max_bits: int = NEAR_COPY_BITS) -> np.
         return i
 
     if readable:
-        variants = np.array([hashes[i] for i in readable])  # (photos, 8 variants, 8 bytes)
+        variants = np.array([hashes[i] for i in readable])  # (photos, 8 variants, bytes)
         for i, upright in enumerate(variants[:, 0, :]):
             differing = _POPCOUNT[upright ^ variants].sum(axis=2).min(axis=1)
             for j in np.nonzero(differing <= max_bits)[0]:

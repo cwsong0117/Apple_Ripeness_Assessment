@@ -31,6 +31,15 @@ def smooth_image(seed: int) -> np.ndarray:
     return cv2.GaussianBlur(noise, (0, 0), 8)
 
 
+def fruit_on_backdrop(center, axes, angle, arc, thickness, colour) -> np.ndarray:
+    """A curved fruit on a plain grey backdrop lit by a lamp at the top left, as in studio photos."""
+    rows, columns = np.mgrid[0:300, 0:400]
+    shade = 215 - 0.16 * np.hypot(rows - 40, columns - 60)
+    picture = np.dstack([shade] * 3).clip(0, 255).astype(np.uint8)
+    cv2.ellipse(picture, center, axes, angle, arc[0], arc[1], colour, thickness)
+    return picture
+
+
 class NearCopyGroupsTest(unittest.TestCase):
     def test_rotated_and_mirrored_copies_join_the_original(self):
         image = smooth_image(1)
@@ -55,6 +64,20 @@ class NearCopyGroupsTest(unittest.TestCase):
         self.assertEqual(len({groups[0], groups[1], groups[2], groups[4]}), 1)
         self.assertNotEqual(groups[3], groups[0])
         self.assertEqual(len(set(groups[[0, 3, 5]])), 3)
+
+    def test_different_fruits_on_the_same_backdrop_stay_apart(self):
+        # A coarse fingerprint of fruit on one plain backdrop is mostly the backdrop's
+        # shading: these two were 2 of 64 bits apart, as were 318 different bananas.
+        yellow = fruit_on_backdrop((250, 129), (101, 22), -9, (29, 155), 31, (60, 200, 225))
+        brown = fruit_on_backdrop((202, 165), (106, 51), -8, (16, 162), 16, (40, 80, 110))
+        with tempfile.TemporaryDirectory() as folder:
+            paths = [Path(folder) / name for name in ("yellow.png", "brown.png", "yellow_mirrored.png")]
+            for path, picture in zip(paths, (yellow, brown, np.fliplr(yellow))):
+                cv2.imwrite(str(path), np.ascontiguousarray(picture))
+            groups = TRAIN.near_copy_groups(paths)
+
+        self.assertNotEqual(groups[0], groups[1])
+        self.assertEqual(groups[0], groups[2])
 
 
 class FirstFilePerGroupTest(unittest.TestCase):
