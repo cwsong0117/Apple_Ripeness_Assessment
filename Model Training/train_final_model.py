@@ -264,6 +264,73 @@ def crop_features(crop: np.ndarray) -> np.ndarray:
     return extract_features(preprocess_image(resized))
 
 
+# ---------------------------------------------------------------------------
+# Near-copies: one photo saved again rotated or mirrored
+# ---------------------------------------------------------------------------
+# Copies must count once and stay on one side of a train/test split, or the
+# score mostly tests photos the model has already seen. Matching looser than
+# 2 of 64 bits starts linking different apples.
+NEAR_COPY_BITS = 2
+_POPCOUNT = np.array([bin(value).count("1") for value in range(256)], dtype=np.uint8)
+
+
+def _dihedral_hashes(path: Path) -> np.ndarray | None:
+    """The photo's 64-bit dHash in each of its 8 rotations and mirrors, 8 packed bytes each."""
+    try:
+        gray = cv2.imdecode(np.frombuffer(path.read_bytes(), np.uint8), cv2.IMREAD_GRAYSCALE)
+    except (OSError, cv2.error):
+        return None
+    if gray is None:
+        return None
+    hashes = []
+    for turns in range(4):
+        rotated = np.rot90(gray, turns)
+        for variant in (rotated, np.fliplr(rotated)):
+            small = cv2.resize(variant, (9, 8), interpolation=cv2.INTER_AREA).astype(np.int16)
+            hashes.append(np.packbits(small[:, 1:] > small[:, :-1]))
+    return np.array(hashes)
+
+
+def near_copy_groups(sources: list[Path], max_bits: int = NEAR_COPY_BITS) -> np.ndarray:
+    """A group id per entry: rotated or mirrored copies within ``max_bits`` of 64 share one.
+
+    Groups are chained, so a copy of a copy joins too. Repeated paths share an
+    id, and a file that cannot be read gets a group of its own.
+    """
+    files = list(dict.fromkeys(sources))
+    hashes = [_dihedral_hashes(path) for path in files]
+    readable = [i for i, packed in enumerate(hashes) if packed is not None]
+    parent = list(range(len(files)))
+
+    def root(i: int) -> int:
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    if readable:
+        variants = np.array([hashes[i] for i in readable])  # (photos, 8 variants, 8 bytes)
+        for i, upright in enumerate(variants[:, 0, :]):
+            differing = _POPCOUNT[upright ^ variants].sum(axis=2).min(axis=1)
+            for j in np.nonzero(differing <= max_bits)[0]:
+                parent[root(readable[i])] = root(readable[j])
+    group_of = {path: root(i) for i, path in enumerate(files)}
+    return np.array([group_of[path] for path in sources])
+
+
+def first_file_per_group(sources: list[Path], groups: np.ndarray, labels: np.ndarray) -> np.ndarray:
+    """True for each sample whose source is the first file seen for its (group, label).
+
+    Every crop cut from that file is kept with it. A copy filed under another
+    label is kept too, so no label loses its only example.
+    """
+    first: dict[tuple, Path] = {}
+    return np.array([
+        first.setdefault((group, label), source) == source
+        for source, group, label in zip(sources, groups, labels)
+    ], dtype=bool)
+
+
 def load_dataset(dataset_dir: Path, use_crops: bool = True,
                  fruit: str = "apple") -> tuple[np.ndarray, np.ndarray]:
     if not dataset_dir.exists():
