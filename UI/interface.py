@@ -310,118 +310,6 @@ def _ordered_probabilities(probabilities: dict[str, float], stages):
     return [(label, probabilities[label]) for label in known + extras]
 
 
-def render_processing_stages(analysis: ImageAnalysis, image_index: int) -> None:
-    """Show Module 1 preprocessing output for one image in the batch."""
-    steps = analysis.preprocessing
-
-    with st.expander("View preprocessing stages", expanded=True):
-        foreground_percent = steps.foreground_ratio * 100
-
-        st.html(
-            '<div class="preprocess-intro">'
-            '<div><span>7 stages</span><strong>Image preprocessing flow</strong></div>'
-            '<p>Follow the image from the original input through enhancement, '
-            'mask creation and final background removal.</p>'
-            '</div>'
-        )
-
-        if steps.segmentation_success:
-            st.success(
-                "Segmentation succeeded · "
-                f"{foreground_percent:.1f}% of the resized image was retained as foreground."
-            )
-        else:
-            reason = steps.fallback_reason or "No reliable foreground was found."
-            st.warning(f"Segmentation fallback used: {reason}")
-
-        stages = [
-            (
-                "Original input",
-                "The decoded camera or uploaded image before any transformation.",
-                steps.original,
-                "BGR",
-                f"{steps.original.shape[1]} × {steps.original.shape[0]} px",
-            ),
-            (
-                "Resize and pad",
-                "Fits the complete image inside a 224 × 224 white canvas without stretching it.",
-                steps.resized,
-                "BGR",
-                f"{steps.resized.shape[1]} × {steps.resized.shape[0]} px",
-            ),
-            (
-                "CLAHE enhancement",
-                "Improves local brightness and contrast so apple colour and surface detail are clearer.",
-                steps.clahe,
-                "BGR",
-                "LAB lightness · clip 2.0 · grid 8 × 8",
-            ),
-            (
-                "HSV colour candidate",
-                "White pixels match the configured red, green or yellow apple colour ranges.",
-                steps.hsv_candidate_mask,
-                None,
-                _mask_coverage_label(steps.hsv_candidate_mask),
-            ),
-            (
-                "GrabCut foreground",
-                "White pixels are the foreground selected by HSV-guided GrabCut after 5 iterations.",
-                steps.grabcut_mask,
-                None,
-                _mask_coverage_label(steps.grabcut_mask),
-            ),
-            (
-                "Refined foreground mask",
-                "Opening removes isolated noise; closing fills small gaps in the detected apple.",
-                steps.refined_mask,
-                None,
-                _mask_coverage_label(steps.refined_mask),
-            ),
-            (
-                "Final processed output",
-                "The refined foreground is preserved and the removed background is displayed in white.",
-                analysis.processed,
-                "BGR",
-                (
-                    f"{foreground_percent:.1f}% foreground retained"
-                    if steps.segmentation_success
-                    else "Original enhanced image retained as fallback"
-                ),
-            ),
-        ]
-
-        for index, (title, description, image, channels, detail) in enumerate(
-            stages,
-            start=1,
-        ):
-            with st.container(
-                border=True,
-                key=f"preprocess-stage-{index}-image-{image_index}",
-            ):
-                st.html(
-                    '<div class="preprocess-stage-heading">'
-                    f'<span>{index:02d}</span>'
-                    f'<div><strong>{title}</strong><p>{description}</p></div>'
-                    '</div>'
-                    f'<div class="preprocess-stage-detail">{detail}</div>'
-                )
-                options = {
-                    "width": "stretch",
-                }
-                if channels is None:
-                    options["clamp"] = True
-                else:
-                    options["channels"] = channels
-                st.image(image, **options)
-
-
-def _mask_coverage_label(mask) -> str:
-    """Return a readable foreground-pixel summary for a binary stage mask."""
-    foreground_pixels = cv2.countNonZero(mask)
-    coverage = foreground_pixels / mask.size * 100 if mask.size else 0.0
-    return f"{coverage:.1f}% white foreground · {foreground_pixels:,} pixels"
-
-
 def _build_report_results(analysis: ImageAnalysis) -> list[dict]:
     """Convert AppleResult objects into the plain-dict format report.py expects."""
     return [
@@ -578,35 +466,7 @@ def render_completed_analysis(analysis: ImageAnalysis, report_key: str = "single
     render_report_section(analysis, report_key=report_key)
 
 
-def render_preprocessing_results(
-    selected_images: list[SelectedImage],
-    completed_results: list[ImageAnalysis | None],
-    preprocessing_slot,
-) -> None:
-    """Render preprocessing before report generation can block the script."""
-    preprocessing_results = [
-        (index, selected_images[index], analysis)
-        for index, analysis in enumerate(completed_results)
-        if analysis is not None and index < len(selected_images)
-    ]
-
-    if not preprocessing_results:
-        return
-
-    with preprocessing_slot.container():
-        with st.container(key="preprocessing-panel"):
-            st.subheader("Preprocessing")
-            for position, (index, selected_image, analysis) in enumerate(
-                preprocessing_results
-            ):
-                if position:
-                    st.divider()
-                if len(selected_images) > 1:
-                    st.markdown(f"**Image {index + 1}: {selected_image.name}**")
-                render_processing_stages(analysis, image_index=index)
-
-
-def render_result_panel(selected_images: list[SelectedImage], preprocessing_slot) -> None:
+def render_result_panel(selected_images: list[SelectedImage]) -> None:
     """Run the pipeline on demand for one image or a complete upload batch."""
     st.subheader("Result")
 
@@ -706,15 +566,6 @@ def render_result_panel(selected_images: list[SelectedImage], preprocessing_slot
 
         completed_results = st.session_state.get("analysis_batch_results", [])
         analysis_errors = st.session_state.get("analysis_batch_errors", [])
-
-        # Populate the earlier placeholder first. Report creation may include a
-        # slow external summary call, so it must not sit in front of the visual
-        # preprocessing output in Streamlit's synchronous execution order.
-        render_preprocessing_results(
-            selected_images,
-            completed_results,
-            preprocessing_slot,
-        )
 
         for index, selected_image in enumerate(selected_images):
             analysis = (
@@ -896,8 +747,7 @@ def main() -> None:
         with input_column:
             with st.container(key="input-panel"):
                 selected_images = render_scan_input()
-            preprocessing_slot = st.empty()
 
         with result_column:
             with st.container(key="result-panel"):
-                render_result_panel(selected_images, preprocessing_slot)
+                render_result_panel(selected_images)
