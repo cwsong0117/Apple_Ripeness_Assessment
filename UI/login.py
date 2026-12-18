@@ -631,9 +631,9 @@ def logout() -> None:
         except Exception:
             pass
 
-    st.session_state.pop(AUTH_SESSION_KEY, None)
-    st.session_state.pop(LOGIN_URL_KEY, None)
-    st.session_state.pop(LOGIN_FLOW_KEY, None)
+    # Clear everything, not just the sign-in keys: the login page ends with st.stop(),
+    # which skips Streamlit's widget cleanup, so photos and results would reach the next guest.
+    st.session_state.clear()
     st.session_state.guest_mode = False
 
 
