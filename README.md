@@ -69,7 +69,9 @@ key = "YOUR_SUPABASE_PUBLISHABLE_KEY"
 # redirect_url = "http://localhost:8501/"
 ```
 
-The Supabase project must have Google authentication enabled and be configured with the redirect URL used by the application. Saved history also relies on the `analyses` and `analysis_results` tables and an `apple-images` Storage bucket with suitable row-level security and Storage policies.
+The Supabase project must have Google authentication enabled and be configured with the redirect URL used by the application. Saved history also needs the `analyses` and `analysis_results` tables and a private `apple-images` Storage bucket. To create them, with rules that let each user see only their own history, run [`supabase/setup.sql`](supabase/setup.sql) once in the Supabase SQL Editor.
+
+On Streamlit Community Cloud, paste the same `[supabase]` section into the app's **Settings → Secrets**, with `redirect_url` set to the app's address. Then add that address followed by `**` under **Authentication → URL Configuration → Redirect URLs** in Supabase.
 
 Do not commit `.streamlit/secrets.toml`; it is already listed in `.gitignore`.
 
